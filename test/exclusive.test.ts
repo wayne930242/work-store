@@ -14,3 +14,15 @@ test("the async exclusive refuses a promise-returning callback (RV-F004)", async
 	assert.throws(() => openStore(dir).exclusive((() => Promise.resolve(1)) as unknown as () => number), StoreRefused);
 	assert.equal(await a.exclusive(() => 3), 3);
 });
+
+test("a nested exclusive keeps the outer one reentrant (RV-F009)", () => {
+	const dir = storeDir(), s = openStore(dir);
+	s.init({ root: "/r" });
+	const out = s.exclusive(() => {
+		assert.equal(s.exclusive(() => 1), 1);
+		s.setPrefix("QA");
+		return "ok";
+	});
+	assert.equal(out, "ok");
+	assert.equal(s.info()?.prefix, "QA");
+});

@@ -129,13 +129,14 @@ export class SyncStore implements Store {
 	private inExtCallback = false;
 	exclusive<T>(fn: () => T, ..._sync: Sync<T>): T {
 		return this.withLock("_store", () => {
+			const outer = this.inExclusive;
 			this.inExclusive = true;
 			try {
 				const out = fn();
 				if (isThenable(out)) throw new StoreRefused("exclusive takes a synchronous callback: the store lock would be released at its first await");
 				return out;
 			} finally {
-				this.inExclusive = false;
+				this.inExclusive = outer;
 			}
 		});
 	}
