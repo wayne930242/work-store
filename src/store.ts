@@ -20,7 +20,8 @@ export interface StoreOptions {
 export interface Store {
 	info(): StoreInfo | undefined;
 	init(o: { root: string; prefix?: string; next?: number; remoteKeys?: string[] }): StoreInfo;
-	setPrefix(prefix: string): StoreInfo;
+	/** Under the store and counter locks. With `realias`, every live and archived record gets a new alias with the new prefix, and keeps the old one in `aliases`. */
+	setPrefix(prefix: string, o?: { realias?: boolean }): StoreInfo;
 	setRemoteKeys(keys: string[]): StoreInfo;
 	setBinding(b: Binding | undefined): StoreInfo;
 	/** Sets or (with undefined) removes one namespace of `store.json.ext` (`ext.ttt`, `ext.sb`); other namespaces are kept. */
@@ -162,17 +163,39 @@ export class SyncStore implements Store {
 			}),
 		);
 	}
-	setPrefix(prefix: string): StoreInfo {
+	setPrefix(prefix: string, o: { realias?: boolean } = {}): StoreInfo {
 		if (!PREFIX.test(prefix)) throw new StoreRefused(`prefix ${prefix} is not [A-Z][A-Z0-9]{0,9}`);
-		return this.withLock("_store", () =>
-			this.withLock("_counter", () => {
-				const s = this.needStore();
-				if (collides(prefix, s.remoteKeys)) throw new StoreRefused(`prefix ${prefix} equals a remote key`);
-				const c = { ...this.readCounter(), prefix };
-				putJson(this.counterFile, c);
-				return this.infoOf(s, c);
-			}),
-		);
+		return this.withLock("_store", () => {
+			const s = this.needStore();
+			if (collides(prefix, s.remoteKeys)) throw new StoreRefused(`prefix ${prefix} equals a remote key`);
+			const num = (a: string) => Number(a.slice(a.lastIndexOf("-") + 1));
+			// With realias, every live and archived record is locked (store, record, then counter: the lock order) and gets a new alias; the old one joins `aliases`.
+			const records = o.realias ? this.list({ archived: true }).records.filter((r) => !r.alias.startsWith(`${prefix}-`)).sort((a, b) => num(a.alias) - num(b.alias)) : [];
+			const work = () =>
+				this.withLock("_counter", () => {
+					const c = this.readCounter();
+					let next = c.next;
+					for (const r of records) {
+						const live = join(this.recordsDir, `${r.uid}.json`), archived = join(this.archiveDir, `${r.uid}.json`);
+						let file = live, got = readRecordFile(live, r.uid);
+						if (!got) {
+							file = archived;
+							got = readRecordFile(archived, r.uid);
+						}
+						if (!got || "bad" in got) continue;
+						const rec = got.rec;
+						rec.aliases = rec.aliases.includes(rec.alias) ? rec.aliases : [...rec.aliases, rec.alias];
+						rec.alias = `${prefix}-${next++}`;
+						rec.updated = iso();
+						putJson(file, rec);
+					}
+					const counter = { ...c, prefix, next };
+					putJson(this.counterFile, counter);
+					return this.infoOf(s, counter);
+				});
+			const lockAll = (i: number): StoreInfo => (i === records.length ? work() : this.withLock(records[i]!.uid, () => lockAll(i + 1)));
+			return lockAll(0);
+		});
 	}
 	setRemoteKeys(keys: string[]): StoreInfo {
 		if (!keys.every((k) => typeof k === "string" && k)) throw new StoreRefused("remote keys must be non-empty strings");
@@ -385,7 +408,7 @@ export function openStoreAsync(dir: string, o: StoreOptions = {}): AsyncStore {
 	return {
 		info: () => run(() => inner.info()),
 		init: (x) => run(() => inner.init(x)),
-		setPrefix: (p) => run(() => inner.setPrefix(p)),
+		setPrefix: (p, x) => run(() => inner.setPrefix(p, x)),
 		setRemoteKeys: (k) => run(() => inner.setRemoteKeys(k)),
 		setBinding: (b) => run(() => inner.setBinding(b)),
 		updateExt: (n, f) => run(() => inner.updateExt(n, f)),
