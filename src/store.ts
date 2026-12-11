@@ -169,32 +169,63 @@ export class SyncStore implements Store {
 			const s = this.needStore();
 			if (collides(prefix, s.remoteKeys)) throw new StoreRefused(`prefix ${prefix} equals a remote key`);
 			const num = (a: string) => Number(a.slice(a.lastIndexOf("-") + 1));
-			// With realias, every live and archived record is locked (store, record, then counter: the lock order) and gets a new alias; the old one joins `aliases`.
-			const records = o.realias ? this.list({ archived: true }).records.filter((r) => !r.alias.startsWith(`${prefix}-`)).sort((a, b) => num(a.alias) - num(b.alias)) : [];
-			const work = () =>
-				this.withLock("_counter", () => {
+			const stale = () => this.list({ archived: true }).records.filter((r) => !r.alias.startsWith(`${prefix}-`)).sort((a, b) => num(a.alias) - num(b.alias));
+			/** Gives one record a new alias, read again under its lock; the old alias joins `aliases`. Callers hold the record's and the counter's locks. */
+			const realias = (uid: string, mint: () => string) => {
+				const live = join(this.recordsDir, `${uid}.json`), archived = join(this.archiveDir, `${uid}.json`);
+				let file = live, got = readRecordFile(live, uid);
+				if (!got) {
+					file = archived;
+					got = readRecordFile(archived, uid);
+				}
+				if (!got || "bad" in got || got.rec.alias.startsWith(`${prefix}-`)) return;
+				const rec = got.rec;
+				rec.aliases = rec.aliases.includes(rec.alias) ? rec.aliases : [...rec.aliases, rec.alias];
+				rec.alias = mint();
+				rec.updated = iso();
+				putJson(file, rec);
+			};
+			// Pass 1, with realias: every live and archived record's lock is taken in a loop (store, record, then counter: the lock order) and held while
+			// the prefix switches. sb's waitMs-0 calls get StoreBusy meanwhile.
+			const records = o.realias ? stale() : [];
+			ensureDir(join(this.dir, "locks"));
+			const held: [string, string][] = [];
+			let info: StoreInfo;
+			try {
+				for (const r of records) {
+					const lock = this.lockPath(r.uid);
+					try {
+						held.push([lock, acquire(lock, this.lockOpts)]);
+					} catch (e) {
+						if (e instanceof StoreBusy) this.ownBusy.add(e);
+						throw e;
+					}
+				}
+				info = this.withLock("_counter", () => {
 					const c = this.readCounter();
 					let next = c.next;
-					for (const r of records) {
-						const live = join(this.recordsDir, `${r.uid}.json`), archived = join(this.archiveDir, `${r.uid}.json`);
-						let file = live, got = readRecordFile(live, r.uid);
-						if (!got) {
-							file = archived;
-							got = readRecordFile(archived, r.uid);
-						}
-						if (!got || "bad" in got) continue;
-						const rec = got.rec;
-						rec.aliases = rec.aliases.includes(rec.alias) ? rec.aliases : [...rec.aliases, rec.alias];
-						rec.alias = `${prefix}-${next++}`;
-						rec.updated = iso();
-						putJson(file, rec);
-					}
+					for (const r of records) realias(r.uid, () => `${prefix}-${next++}`);
 					const counter = { ...c, prefix, next };
 					putJson(this.counterFile, counter);
 					return this.infoOf(s, counter);
 				});
-			const lockAll = (i: number): StoreInfo => (i === records.length ? work() : this.withLock(records[i]!.uid, () => lockAll(i + 1)));
-			return lockAll(0);
+			} finally {
+				for (const [lock, token] of held.reverse()) release(lock, token);
+			}
+			if (!o.realias) return info;
+			// Pass 2: a create that read the counter before the switch may have linked a record with the old prefix after pass 1 listed the records.
+			// The counter now mints only the new prefix, so one more pass, each record under its own lock, leaves none behind. A create that minted before
+			// the switch still holds its record's lock until it links, so the uids of held record locks are waited for and checked too.
+			const inFlight = readdirSync(join(this.dir, "locks")).flatMap((n) => (/^p_[a-z2-7]{10}\.lock$/.test(n) ? [n.slice(0, -5)] : []));
+			for (const r of [...stale(), ...inFlight.map((uid) => ({ uid }))])
+				this.withLock(r.uid, () =>
+					this.withLock("_counter", () => {
+						const c = this.readCounter();
+						realias(r.uid, () => `${prefix}-${c.next++}`);
+						putJson(this.counterFile, c);
+					}),
+				);
+			return { ...info, next: this.readCounter().next };
 		});
 	}
 	setRemoteKeys(keys: string[]): StoreInfo {

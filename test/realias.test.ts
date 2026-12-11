@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import { openStore } from "../src/index.js";
 import { resolveBare } from "../src/rules.js";
 import { DAY, iso, storeDir } from "./helpers.js";
@@ -30,4 +32,15 @@ test("setPrefix without realias keeps every alias", () => {
 	const a = s.create("ttt", { local: { state: "open", title: "a" } });
 	s.setPrefix("QA");
 	assert.deepEqual([s.get(a.uid)!.alias, s.get(a.uid)!.aliases], ["L-1", []]);
+});
+
+test("realias handles 5,000 records and leaves no lock behind (RV-F002)", () => {
+	const dir = storeDir(), s = openStore(dir);
+	s.init({ root: "/r", prefix: "OLD" });
+	for (let i = 0; i < 5000; i++) s.create("ttt", { local: { state: "open", title: `t${i}` } });
+	s.setPrefix("NEW", { realias: true });
+	const { records } = s.list();
+	assert.equal(records.length, 5000);
+	assert.ok(records.every((r) => r.alias.startsWith("NEW-") && r.aliases.length === 1));
+	assert.deepEqual(readdirSync(join(dir, "locks")), []);
 });
