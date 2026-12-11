@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openStore, openStoreAsync, StoreBusy, StoreRefused } from "../src/index.js";
 import { acquire, release } from "../src/lock.js";
@@ -125,4 +125,10 @@ test("the async store does not re-run fn when fn itself throws StoreBusy (RV-F00
 		StoreBusy,
 	);
 	assert.equal(calls, 1);
+});
+
+test("publish.yml installs no npm while holding the OIDC token, and keeps the >= 11.5.1 check (RV-F005)", () => {
+	const yml = readFileSync(new URL("../../.github/workflows/publish.yml", import.meta.url), "utf8");
+	assert.doesNotMatch(yml, /npm install -g/);
+	assert.match(yml, /11\.5\.1/);
 });

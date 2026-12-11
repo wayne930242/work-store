@@ -82,7 +82,6 @@ jobs:
           test "v$v" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME does not match version $v"; exit 1; }
       - name: npm supports trusted publishing (>= 11.5.1)
         run: |
-          npm install -g npm@latest
           npm --version
           node -e "const [a,b,c]=process.argv[1].split('.').map(Number); process.exit(a>11||(a===11&&(b>5||(b===5&&c>=1)))?0:1)" "$(npm --version)"
       - name: Publish stable to latest or prerelease to next
