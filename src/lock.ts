@@ -70,11 +70,15 @@ const alive = (pid: number) => {
 	}
 };
 /** Dead: on this host, and the pid is gone, or both start readings exist with the same kind and differ. Never by age. */
-function dead(o: Owner, host: string, readStarts: boolean): boolean {
+type Starts = Map<string, ProcStart | undefined>;
+function dead(o: Owner, host: string, readStarts: boolean, starts: Starts): boolean {
 	if (o.host !== host) return false;
 	if (!alive(o.pid)) return true;
 	if (!readStarts || !o.start) return false;
-	const now = procStart(o.pid);
+	// Read once per owner (pid and token) within one acquire: a contended spin spawns no further `ps`.
+	const key = `${o.pid}:${o.token}`;
+	if (!starts.has(key)) starts.set(key, procStart(o.pid));
+	const now = starts.get(key);
 	return !!now && now.kind === o.start.kind && now.value !== o.start.value;
 }
 function ownerFor(host: string): Owner {
@@ -83,7 +87,7 @@ function ownerFor(host: string): Owner {
 }
 
 /** Takes `<lock>.break`, itself taken over only from a dead owner and checked after the move: a moved folder that is not the dead owner's goes back. */
-function takeBreak(brk: string, o: LockOptions): string | undefined {
+function takeBreak(brk: string, o: LockOptions, starts: Starts = new Map()): string | undefined {
 	const me = ownerFor(o.host);
 	const readStarts = o.readStarts ?? o.waitMs > 0;
 	for (;;) {
@@ -93,7 +97,7 @@ function takeBreak(brk: string, o: LockOptions): string | undefined {
 			if (!existsSync(brk)) continue;
 			return undefined;
 		}
-		if (!dead(held, o.host, readStarts)) return undefined;
+		if (!dead(held, o.host, readStarts, starts)) return undefined;
 		lockInternals.hooks.beforeBreakMove?.(brk);
 		const gone = `${brk}.${me.token}.gone`;
 		try {
@@ -115,15 +119,15 @@ function takeBreak(brk: string, o: LockOptions): string | undefined {
 }
 
 type Attempt = { got: string } | { retry: true } | { busy: string };
-function attempt(lock: string, o: LockOptions): Attempt {
+function attempt(lock: string, o: LockOptions, starts: Starts): Attempt {
 	const me = ownerFor(o.host);
 	if (make(lock, me)) return { got: me.token };
 	const held = readOwner(lock);
 	lockInternals.hooks.afterRead?.(lock);
 	if (!held) return existsSync(lock) ? { busy: "with an unreadable owner" } : { retry: true };
-	if (!dead(held, o.host, o.readStarts ?? o.waitMs > 0)) return { busy: `by process ${held.pid} on ${held.host}` };
+	if (!dead(held, o.host, o.readStarts ?? o.waitMs > 0, starts)) return { busy: `by process ${held.pid} on ${held.host}` };
 	const brk = `${lock}.break`;
-	const bt = takeBreak(brk, o);
+	const bt = takeBreak(brk, o, starts);
 	if (!bt) return { busy: `while process ${held.pid}'s dead lock is being taken over` };
 	try {
 		const now = readOwner(lock);
@@ -140,8 +144,9 @@ function attempt(lock: string, o: LockOptions): Attempt {
 /** Takes the lock and returns its token. Retries with no sleep until `waitMs`, then throws StoreBusy with the lock's path. */
 export function acquire(lock: string, o: LockOptions): string {
 	const until = Date.now() + o.waitMs;
+	const starts: Starts = new Map();
 	for (;;) {
-		const a = attempt(lock, o);
+		const a = attempt(lock, o, starts);
 		if ("got" in a) return a.got;
 		if ("retry" in a) continue;
 		if (Date.now() >= until) throw new StoreBusy(lock, a.busy);
@@ -152,7 +157,7 @@ export async function acquireAsync(lock: string, o: LockOptions): Promise<string
 	const until = Date.now() + o.waitMs;
 	const opts = { ...o, readStarts: o.readStarts ?? true };
 	for (;;) {
-		const a = attempt(lock, opts);
+		const a = attempt(lock, opts, new Map());
 		if ("got" in a) return a.got;
 		if ("retry" in a) continue;
 		if (Date.now() >= until) throw new StoreBusy(lock, a.busy);

@@ -145,6 +145,16 @@ test("the own start is read once per process", () => {
 	assert.equal(procStartInternals.reads - before, process.platform === "win32" ? 0 : 1);
 });
 
+test("a contended acquire reads another owner's start once, not on every retry (RV-F003)", () => {
+	if (process.platform === "win32") return;
+	const d = dir(), lock = join(d, "a.lock");
+	const start = procStart(process.ppid);
+	plant(lock, { pid: process.ppid, token: "t", host: HOST, ...(start ? { start } : {}) });
+	const before = procStartInternals.reads;
+	assert.throws(() => acquire(lock, { waitMs: 150, host: HOST }), StoreBusy);
+	assert.equal(procStartInternals.reads - before, 1);
+});
+
 test("the async acquire takes the lock once it is released", async () => {
 	const d = dir(), lock = join(d, "a.lock");
 	const t = acquire(lock, { waitMs: 0, host: HOST });
