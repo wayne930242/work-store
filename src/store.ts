@@ -185,6 +185,8 @@ export class SyncStore implements Store {
 		const records: WorkRecord[] = [], bad: Bad[] = [];
 		this.listDir(this.recordsDir, records, bad);
 		if (o.archived) this.listDir(this.archiveDir, records, bad);
+		this.tombCache.get();
+		if (this.tombCache.problem) bad.push({ file: this.tombsFile, reason: this.tombCache.problem });
 		return { records, bad };
 	}
 	tombs(): ReadonlyMap<string, Tomb> {

@@ -10,6 +10,8 @@ import type { SyncStore } from "./store.js";
 export class TombCache {
 	private seen: string | undefined;
 	private map: ReadonlyMap<string, Tomb> = new Map();
+	/** Why `tombs.json` could not be read; while set, nothing writes it (an empty map written over it would lose every tomb). */
+	problem: string | undefined;
 	constructor(private readonly file: string) {}
 	private stamp(): string | undefined {
 		try {
@@ -24,18 +26,28 @@ export class TombCache {
 		const stamp = this.stamp();
 		if (stamp === undefined) {
 			this.seen = undefined;
+			this.problem = undefined;
 			this.map = new Map();
 			return this.map;
 		}
 		if (stamp !== this.seen) {
-			const raw = readJsonIfAny(this.file) as Record<string, Tomb> | undefined;
-			this.map = new Map(Object.entries(raw ?? {}));
 			this.seen = stamp;
+			let raw: unknown;
+			try {
+				raw = readJsonIfAny(this.file);
+			} catch (e) {
+				if (!(e instanceof SyntaxError)) throw e;
+				raw = null;
+			}
+			const ok = typeof raw === "object" && raw !== null && !Array.isArray(raw) && Object.values(raw).every((t) => typeof t === "object" && t !== null && typeof (t as Tomb).state === "string" && typeof (t as Tomb).swept === "string");
+			this.problem = ok ? undefined : "tombs.json is not a map of tombs";
+			this.map = new Map(ok ? Object.entries(raw as Record<string, Tomb>) : []);
 		}
 		return this.map;
 	}
 	/** Writes the whole map; callers hold the store lock. */
 	write(map: ReadonlyMap<string, Tomb>) {
+		if (this.problem) return;
 		putJson(this.file, Object.fromEntries(map));
 	}
 	remove(uid: string) {
@@ -51,10 +63,13 @@ const old = (r: WorkRecord, now: number) => isEnded(r.local.state) && r.local.en
 /** The sweep (spec §5): ended records 7 days old leave `records/` (archived when local-only, removed when bound, since the remote holds their history), each leaving a
  * tomb so its `item:` and `ticket:` waiters stay reached; tombs nobody waits on, of a live record that has not ended, or swept 90 days ago, are pruned. A record busy at the time is skipped until the next sweep. */
 export function sweepStore(store: SyncStore, now: number): { archived: string[]; removed: string[] } {
+	// With tombs.json unreadable, a swept record's waiters would lose its state: sweep nothing until a person repairs the file (list() reports it).
+	if (store.tombCache.get() && store.tombCache.problem) return { archived: [], removed: [] };
 	const picks = store.list().records.filter((r) => old(r, now));
 	const archived: string[] = [], removed: string[] = [];
 	store.withLock("_store", () => {
 		const cache = store.tombCache;
+		if (cache.get() && cache.problem) return;
 		const tombs = new Map(cache.get());
 		// The previous tomb of each uid this pass wrote, to put back if the record is not moved after all.
 		const added = new Map<string, Tomb | undefined>();

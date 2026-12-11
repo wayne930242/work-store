@@ -144,3 +144,17 @@ test("a stale tomb is rewritten from the current record when the sweep picks it 
 	s.sweep(NOW);
 	assert.equal(s.tombs().get(a.uid)?.state, "dropped");
 });
+
+test("a corrupt tombs.json is reported, and the sweep writes no tombs and moves nothing (RV-F008)", () => {
+	const dir = storeDir(), s = openStore(dir);
+	s.init({ root: "/r" });
+	const a = endedAgo(8 * DAY);
+	plant(dir, a);
+	const file = join(dir, "tombs.json");
+	writeFileSync(file, "{broken");
+	assert.equal(s.tombs().size, 0);
+	assert.ok(s.list().bad.some((b) => b.file === file));
+	assert.deepEqual(s.sweep(NOW), { archived: [], removed: [] });
+	assert.equal(readFileSync(file, "utf8"), "{broken");
+	assert.ok(existsSync(join(dir, "records", `${a.uid}.json`)));
+});
