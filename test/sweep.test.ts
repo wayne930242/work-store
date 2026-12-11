@@ -102,11 +102,11 @@ test("tombs() re-reads tombs.json only after its mtime changes", () => {
 	s.init({ root: "/r" });
 	const file = join(dir, "tombs.json");
 	const t = (state: string) => JSON.stringify({ p_aaaaaaaaaa: { state, ended: iso(T0), swept: iso(T0) } });
+	// Whole seconds: a fractional mtime set through utimes can come back one nanosecond short, which is another millisecond.
+	const atime = new Date(T0), mtime = new Date(T0 - 60_000);
 	writeFileSync(file, t("done"));
+	utimesSync(file, atime, mtime);
 	assert.equal(s.tombs().get("p_aaaaaaaaaa")?.state, "done");
-	// Restore the whole-millisecond mtime the cache stamps: `stat().mtime` rounds, and a rounded Date can land on the next millisecond.
-	const { atime, mtimeMs } = statSync(file);
-	const mtime = new Date(Math.trunc(mtimeMs));
 	writeFileSync(file, t("dxne"));
 	utimesSync(file, atime, mtime);
 	assert.equal(readFileSync(file, "utf8").length, t("done").length);
