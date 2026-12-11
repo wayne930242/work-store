@@ -88,7 +88,35 @@ function rootOf(dir: string, kind: "dir" | "file"): string {
 		} else if (g.split(path.sep).includes("modules") && aboveFirstDotGit(g) !== undefined) common = g;
 		else return dir;
 	}
-	return aboveFirstDotGit(common) ?? common;
+	return (common.split(path.sep).includes("modules") && submoduleWithTtt(common, dir)) || (aboveFirstDotGit(common) ?? common);
+}
+const isDir = (p: string) => kindOf(p) === "dir";
+/** A module git folder's checkout, from its `core.worktree`. */
+function worktreeOf(gitdir: string): string | undefined {
+	const config = readLine(path.join(gitdir, "config"));
+	const m = config && /^\s*worktree\s*=\s*(.+?)\s*$/m.exec(config);
+	return m ? path.resolve(gitdir, m[1]!) : undefined;
+}
+/** The nearest submodule, innermost first, whose checkout holds its own `.ttt/` (a separate ttt workspace keeps its own store); undefined maps to the superproject (Q2). */
+function submoduleWithTtt(common: string, here: string): string | undefined {
+	const segs = common.split(path.sep);
+	const g = segs.indexOf(".git");
+	if (g < 0 || segs[g + 1] !== "modules") return undefined;
+	const levels: number[] = [];
+	for (let j = g + 2; j < segs.length; j++) if (segs[j] === "modules") levels.push(j);
+	// The module git folders, innermost (common itself) first.
+	const gitdirs = [common, ...levels.reverse().map((j) => segs.slice(0, j).join(path.sep))];
+	for (const [i, gd] of gitdirs.entries()) {
+		const checkout = worktreeOf(gd) ?? (i === 0 ? here : undefined);
+		if (checkout && isDir(path.join(checkout, ".ttt"))) {
+			try {
+				return physical(checkout);
+			} catch {
+				return checkout;
+			}
+		}
+	}
+	return undefined;
 }
 
 /** sha256 of the root as 64 hex digits; its first 16 are sb's pool key. */
