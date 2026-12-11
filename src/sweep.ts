@@ -49,19 +49,28 @@ const isEnded = (s: string) => s === "done" || s === "dropped";
 const old = (r: WorkRecord, now: number) => isEnded(r.local.state) && r.local.ended !== undefined && now - Date.parse(r.local.ended) >= WEEK;
 
 /** The sweep (spec §5): ended records 7 days old leave `records/` (archived when local-only, removed when bound, since the remote holds their history), each leaving a
- * tomb so its `item:` and `ticket:` waiters stay reached; tombs nobody waits on, or swept 90 days ago, are pruned. A record busy at the time is skipped until the next sweep. */
+ * tomb so its `item:` and `ticket:` waiters stay reached; tombs nobody waits on, of a live record that has not ended, or swept 90 days ago, are pruned. A record busy at the time is skipped until the next sweep. */
 export function sweepStore(store: SyncStore, now: number): { archived: string[]; removed: string[] } {
 	const picks = store.list().records.filter((r) => old(r, now));
 	const archived: string[] = [], removed: string[] = [];
 	store.withLock("_store", () => {
 		const cache = store.tombCache;
 		const tombs = new Map(cache.get());
-		const added = new Set<string>();
+		// The previous tomb of each uid this pass wrote, to put back if the record is not moved after all.
+		const added = new Map<string, Tomb | undefined>();
 		for (const r of picks) {
-			if (tombs.has(r.uid)) continue;
+			const was = tombs.get(r.uid);
+			// A tomb left by an earlier sweep (a reopen whose tomb removal met a busy store lock) is rewritten from the record as it ended now.
+			if (was && was.state === r.local.state && was.ended === r.local.ended) continue;
 			tombs.set(r.uid, { state: r.local.state as Tomb["state"], ended: r.local.ended as string, swept: new Date(now).toISOString(), ...(r.remote ? { remote: { source: r.remote.source, target: r.remote.target, id: r.remote.id } } : {}) });
-			added.add(r.uid);
+			added.set(r.uid, was);
 		}
+		const putBack = (uid: string) => {
+			if (!added.has(uid)) return;
+			const was = added.get(uid);
+			if (was) tombs.set(uid, was);
+			else tombs.delete(uid);
+		};
 		if (added.size) cache.write(tombs);
 		for (const r of picks) {
 			const live = join(store.recordsDir, `${r.uid}.json`);
@@ -70,10 +79,7 @@ export function sweepStore(store: SyncStore, now: number): { archived: string[];
 					r.uid,
 					() => {
 						const got = readRecordFile(live, r.uid);
-						if (!got || "bad" in got || !old(got.rec, now)) {
-							if (added.has(r.uid)) tombs.delete(r.uid);
-							return;
-						}
+						if (!got || "bad" in got || !old(got.rec, now)) return putBack(r.uid);
 						if (got.rec.remote) removed.push(r.uid);
 						else {
 							putJson(join(store.archiveDir, `${r.uid}.json`), got.rec);
@@ -85,16 +91,17 @@ export function sweepStore(store: SyncStore, now: number): { archived: string[];
 				);
 			} catch (e) {
 				if (!(e instanceof StoreBusy)) throw e;
-				if (added.has(r.uid)) tombs.delete(r.uid);
+				putBack(r.uid);
 			}
 		}
-		const waited = new Set(store.list().records.flatMap((r) => r.local.waits ?? []));
+		const liveRecords = store.list().records;
+		const reopened = new Set(liveRecords.filter((r) => !isEnded(r.local.state)).map((r) => r.uid));
+		const waited = new Set(liveRecords.flatMap((r) => r.local.waits ?? []));
 		for (const [uid, t] of [...tombs]) {
 			const awaited = waited.has(`item:${uid}`) || (t.remote !== undefined && waited.has(`ticket:${t.remote.id}`));
-			if (!awaited || now - Date.parse(t.swept) >= TOMB_KEEP) tombs.delete(uid);
+			if (!awaited || reopened.has(uid) || now - Date.parse(t.swept) >= TOMB_KEEP) tombs.delete(uid);
 		}
-		const before = cache.get();
-		if (tombs.size !== before.size || [...tombs.keys()].some((k) => !before.has(k))) cache.write(tombs);
+		if (JSON.stringify(Object.fromEntries(tombs)) !== JSON.stringify(Object.fromEntries(cache.get()))) cache.write(tombs);
 	});
 	return { archived, removed };
 }

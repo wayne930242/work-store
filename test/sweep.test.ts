@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openStore } from "../src/index.js";
-import { blocks, isRefusal, linkStateFrom, reopenOp } from "../src/rules.js";
+import { blocks, isRefusal, linkStateFrom, releaseOp, reopenOp } from "../src/rules.js";
+import { acquire, release } from "../src/lock.js";
+import type { WorkRecord } from "../src/schema.js";
 import { DAY, iso, plant, record, REMOTE, storeDir, T0 } from "./helpers.js";
 
 const NOW = T0 + 30 * DAY;
@@ -109,4 +111,36 @@ test("tombs() re-reads tombs.json only after its mtime changes", () => {
 	assert.equal(s.tombs().get("p_aaaaaaaaaa")?.state, "done", "same mtime: the cached map");
 	utimesSync(file, atime, new Date(mtime.getTime() + 5000));
 	assert.equal(s.tombs().get("p_aaaaaaaaaa")?.state, "dxne", "new mtime: read again");
+});
+
+test("a reopen while the store lock is held, then a drop: the re-sweep's tomb says dropped (RV-F001)", () => {
+	const dir = storeDir(), s = openStore(dir);
+	s.init({ root: "/r" });
+	const a = endedAgo(8 * DAY);
+	const waiter = record({ local: { waits: [`item:${a.uid}`] } });
+	plant(dir, a);
+	plant(dir, waiter);
+	s.sweep(NOW);
+	const lock = join(dir, "locks", "_store.lock");
+	const token = acquire(lock, { waitMs: 0, host: "elsewhere" });
+	s.transact(a.uid, "ttt", (r) => reopenOp(r, NOW) as WorkRecord);
+	release(lock, token);
+	assert.equal(s.tombs().get(a.uid)?.state, "done", "the busy store lock kept the old tomb");
+	s.sweep(NOW);
+	assert.equal(s.tombs().has(a.uid), false, "a tomb of a live, not-ended record is pruned");
+	s.transact(a.uid, "ttt", (r) => releaseOp(r, { now: NOW, why: "x", outcome: "dropped" }) as WorkRecord);
+	s.sweep(NOW + 8 * DAY);
+	assert.equal(s.tombs().get(a.uid)?.state, "dropped");
+	assert.deepEqual(kinds(s, waiter.uid), ["after"]);
+});
+
+test("a stale tomb is rewritten from the current record when the sweep picks it (RV-F001)", () => {
+	const dir = storeDir(), s = openStore(dir);
+	s.init({ root: "/r" });
+	const a = record({ state: "dropped", local: { ended: iso(NOW - 8 * DAY) } });
+	plant(dir, a);
+	plant(dir, record({ local: { waits: [`item:${a.uid}`] } }));
+	writeFileSync(join(dir, "tombs.json"), JSON.stringify({ [a.uid]: { state: "done", ended: iso(T0), swept: iso(NOW - DAY) } }));
+	s.sweep(NOW);
+	assert.equal(s.tombs().get(a.uid)?.state, "dropped");
 });
