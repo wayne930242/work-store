@@ -10,8 +10,8 @@ export class StoreBusy extends Error {
 /** A transact changed fields its writer does not own; nothing was written. */
 export class OwnershipError extends Error {
 	readonly fields: string[];
-	constructor(writer: string, fields: string[]) {
-		super(`${writer} may not change ${fields.join(", ")}`);
+	constructor(writer: string, fields: string[], where?: string) {
+		super(`${where ? `${where}: ` : ""}${writer} may not change ${fields.join(", ")}`);
 		this.name = "OwnershipError";
 		this.fields = fields;
 	}
@@ -30,5 +30,16 @@ export class StoreRefused extends Error {
 	constructor(message: string) {
 		super(message);
 		this.name = "StoreRefused";
+	}
+}
+/** A `transactSteps` op refused; nothing was written. `step` counts from 1. */
+export class StepRefused extends StoreRefused {
+	readonly step: number;
+	readonly refusal: { code: string; reason: string };
+	constructor(step: number, refusal: { code: string; reason: string }) {
+		super(`step ${step} refused (${refusal.code}): ${refusal.reason}`);
+		this.name = "StepRefused";
+		this.step = step;
+		this.refusal = refusal;
 	}
 }

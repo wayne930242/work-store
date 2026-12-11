@@ -2,7 +2,8 @@ import { randomBytes } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
-import { BadRecordError, OwnershipError, StoreBusy, StoreRefused } from "./errors.js";
+import { BadRecordError, OwnershipError, StepRefused, StoreBusy, StoreRefused } from "./errors.js";
+import { isRefusal, type Refusal } from "./timeblock.js";
 import { ensureDir, linkJson, putJson, readJsonIfAny } from "./fsutil.js";
 import { storeKey as storeKeyOf } from "./location.js";
 import { acquire, release, type LockOptions } from "./lock.js";
@@ -29,8 +30,12 @@ export interface Store {
 	get(ref: string, o?: { archived?: boolean }): WorkRecord | undefined;
 	create(writer: Writer, input: NewRecord): WorkRecord;
 	transact(uid: string, writer: Writer, fn: (r: WorkRecord) => WorkRecord | undefined): WorkRecord | undefined;
+	/** Applies the ops in order under one record lock, checking ownership and the schema of every intermediate record, and writes only the last. A refused step writes nothing. */
+	transactSteps(uid: string, writer: Writer, steps: readonly Step[]): WorkRecord | undefined;
 	sweep(now: number): { archived: string[]; removed: string[] };
 }
+/** One op of a `transactSteps` chain: an op from `./rules`, bound to its arguments. */
+export type Step = (r: WorkRecord) => WorkRecord | Refusal;
 type Promised<T> = { [K in keyof T]: T[K] extends (...a: infer A) => infer R ? (...a: A) => Promise<R> : never };
 export type AsyncStore = Promised<Store>;
 
@@ -256,6 +261,26 @@ export class SyncStore implements Store {
 		return draft;
 	}
 	transact(uid: string, writer: Writer, fn: (r: WorkRecord) => WorkRecord | undefined): WorkRecord | undefined {
+		return this.commit(uid, writer, (before) => {
+			const after = fn(structuredClone(before));
+			if (after !== undefined) checkWrite(writer, before, after);
+			return after;
+		});
+	}
+	transactSteps(uid: string, writer: Writer, steps: readonly Step[]): WorkRecord | undefined {
+		return this.commit(uid, writer, (before) => {
+			let cur = before;
+			steps.forEach((run, i) => {
+				const next = run(structuredClone(cur));
+				if (isRefusal(next)) throw new StepRefused(i + 1, next);
+				checkWrite(writer, cur, next, `step ${i + 1}`);
+				cur = next;
+			});
+			return cur === before ? undefined : cur;
+		});
+	}
+	/** Reads the record under its lock, lets `run` compute the checked next record, and writes it once. */
+	private commit(uid: string, writer: Writer, run: (before: WorkRecord) => WorkRecord | undefined): WorkRecord | undefined {
 		if (!WRITERS.includes(writer)) throw new StoreRefused(`unknown writer ${String(writer)}`);
 		if (!UID.test(uid)) throw new StoreRefused(`uid ${uid} is not p_ and 10 base32`);
 		let reopened = false;
@@ -269,16 +294,10 @@ export class SyncStore implements Store {
 			if (!got) return undefined;
 			if ("bad" in got) throw new BadRecordError(file, got.bad);
 			const before = got.rec;
-			const after = fn(structuredClone(before));
+			const after = run(before);
 			if (after === undefined) return undefined;
-			const fields = changedFields(before, after);
-			const may = allowed(writer, before, after);
-			const refused = fields.filter((f) => !may.has(f));
-			if (refused.length) throw new OwnershipError(writer, refused);
 			after.updated = iso();
 			if (after.local?.log) after.local.log = trimLog(after.local.log);
-			const check = validate(after);
-			if (isBad(check)) throw new StoreRefused(`record refused: ${check.bad}`);
 			// An archived record that stays ended stays archived; one reopened moves back to records/.
 			const stays = file === archived && ended(after.local.state);
 			putJson(stays ? archived : live, after);
@@ -300,6 +319,14 @@ export class SyncStore implements Store {
 	sweep(now: number): { archived: string[]; removed: string[] } {
 		return sweepStore(this, now);
 	}
+}
+/** Ownership, then the schema, of one write from `before` to `after`. */
+function checkWrite(writer: Writer, before: WorkRecord, after: WorkRecord, where?: string) {
+	const may = allowed(writer, before, after);
+	const refused = changedFields(before, after).filter((f) => !may.has(f));
+	if (refused.length) throw new OwnershipError(writer, refused, where);
+	const check = validate(after);
+	if (isBad(check)) throw new StoreRefused(`${where ? `${where}: ` : ""}record refused: ${check.bad}`);
 }
 const trimLog = <T>(log: T[]) => (log.length > LOG_KEEP ? log.slice(log.length - LOG_KEEP) : log);
 
@@ -333,6 +360,7 @@ export function openStoreAsync(dir: string, o: StoreOptions = {}): AsyncStore {
 		get: (r, x) => run(() => inner.get(r, x)),
 		create: (w, i) => run(() => inner.create(w, i)),
 		transact: (u, w, f) => run(() => inner.transact(u, w, f)),
+		transactSteps: (u, w, st) => run(() => inner.transactSteps(u, w, st)),
 		sweep: (n) => run(() => inner.sweep(n)),
 	};
 }
