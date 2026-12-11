@@ -61,7 +61,9 @@ test("return and finish by the holder's side", () => {
 	only("return user", () => held(USER), both(set({ state: "open" }), unset("holder")), ["ttt"]);
 	only("finish session", () => held(SESSION), both(set({ state: "done", ended: iso(T0) }), unset("holder")), ["pool"]);
 	only("finish user", () => held(USER), both(set({ state: "done", ended: iso(T0) }), unset("holder")), ["ttt"]);
-	only("done of an open local record", () => record(), set({ state: "done", ended: iso(T0) }), []);
+	// RV-F006 ruling: whoever may drop an unheld record may also end it done (pool; ttt only without a remote)
+	only("done of an open local record", () => record(), set({ state: "done", ended: iso(T0) }), ["pool", "ttt"]);
+	only("done of a backlog local record", () => record({ state: "backlog" }), set({ state: "done", ended: iso(T0) }), ["pool", "ttt"]);
 });
 
 test("drop: pool on any record not ended; ttt on open, backlog, user-, session- and device-held records (B2, widened 12/11)", () => {
@@ -82,7 +84,7 @@ test("shelve and reopen by ttt; sync ends and reopens bound records", () => {
 	only("reopen bound", () => record({ state: "dropped", remote: REMOTE }), both(set({ state: "open" }), unset("ended")), ["sync"]);
 	only("finish of an unbound held record", () => held(SESSION), both(set({ state: "done", ended: iso(T0) }), unset("holder")), ["pool"]);
 	only("remote close bound", () => record({ state: "claimed", holder: SESSION, remote: REMOTE }), both(set({ state: "done", ended: iso(T0) }), unset("holder")), ["pool", "sync"]);
-	only("remote close bound open", () => record({ remote: REMOTE }), set({ state: "done", ended: iso(T0) }), ["sync"]);
+	only("remote close bound open", () => record({ remote: REMOTE }), set({ state: "done", ended: iso(T0) }), ["pool", "sync"]);
 });
 
 test("waits and until by state and holder", () => {

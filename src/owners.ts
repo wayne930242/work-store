@@ -62,6 +62,8 @@ function transitionAllowed(writer: Writer, before: WorkRecord, after: WorkRecord
 	if (from === "claimed" && to === "open") return writer === side(b.holder);
 	if (!ended(from) && to === "dropped") return writer === "pool" || writer === "ttt" || (writer === "sync" && bound);
 	if (from === "claimed" && to === "done") return writer === side(b.holder) || (writer === "sync" && bound);
+	// Row 18 for an unheld record: whoever may drop it may also end it done (sb's `pool done`, ttt's Done on a local record); sync when the remote closes.
+	if ((from === "open" || from === "backlog") && to === "done") return writer === "pool" || (writer === "ttt" && !bound) || (writer === "sync" && bound);
 	if (!ended(from) && to === "done") return writer === "sync" && bound;
 	if ((from === "open" && to === "backlog") || (from === "backlog" && to === "open")) return writer === "ttt";
 	if (ended(from) && to === "open") return bound ? writer === "sync" : writer === "ttt";

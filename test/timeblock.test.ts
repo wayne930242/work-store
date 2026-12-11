@@ -15,6 +15,8 @@ import {
 	step,
 	TIME_BLOCK,
 	untilOp,
+	allowed,
+	changedFields,
 	validate,
 	type LifeState,
 	type Refusal,
@@ -162,6 +164,11 @@ test("the exhaustive walk: every op agrees with step, and the four properties ho
 				assert.equal(validate(out), out, `${where}: invalid record`);
 				properties(out, where);
 				clock(out, where);
+				// RV-F006: ending an unheld open or backlog record done is pool's, and ttt's when no remote is bound
+				if (op.event === "end" && !r.local.holder && out.local.state === "done") {
+					const writers = (["pool", "ttt"] as const).filter((w) => changedFields(r, out).every((f) => allowed(w, r, out).has(f)));
+					assert.deepEqual(writers, r.remote ? ["pool"] : ["pool", "ttt"], `${where}: who may end it done`);
+				}
 			}
 		}
 	}
