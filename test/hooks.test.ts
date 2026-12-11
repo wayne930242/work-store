@@ -45,3 +45,14 @@ test("exclusive holds the store lock and lets the store's own calls nest", async
 	const r = await a.create("pool", { local: { state: "open", title: "b" } }, { before: () => undefined });
 	assert.equal(r.alias, "QA-1");
 });
+
+test("NewRecord.updated is kept when given, now otherwise", () => {
+	const dir = storeDir(), s = openStore(dir);
+	s.init({ root: "/r" });
+	const old = s.create("ttt", { created: "2026-12-01T00:00:00.000Z", updated: "2026-12-05T06:47:00.000Z", local: { state: "open", title: "a" } });
+	assert.equal(old.updated, "2026-12-05T06:47:00.000Z");
+	assert.equal(JSON.parse(readFileSync(join(dir, "records", `${old.uid}.json`), "utf8")).updated, "2026-12-05T06:47:00.000Z");
+	const now = s.create("ttt", { local: { state: "open", title: "b" } });
+	assert.ok(Date.now() - Date.parse(now.updated) < 60_000);
+	assert.throws(() => s.create("ttt", { updated: "nope", local: { state: "open", title: "c" } }));
+});

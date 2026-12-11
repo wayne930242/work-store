@@ -108,6 +108,8 @@ export interface NewRecord {
 	uid?: string;
 	aliases?: string[];
 	created?: string;
+	/** A migration may keep the source's last change time; defaults to now. */
+	updated?: string;
 	by?: Record<string, unknown>;
 	local: Local;
 	remote?: Remote;

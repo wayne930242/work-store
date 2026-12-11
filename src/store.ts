@@ -250,7 +250,7 @@ export class SyncStore implements Store {
 		const uid = input.uid ?? mintUid();
 		if (!UID.test(uid)) throw new StoreRefused(`uid ${uid} is not p_ and 10 base32`);
 		const now = iso();
-		const { uid: _u, aliases, created, local, ...rest } = input;
+		const { uid: _u, aliases, created, updated, local, ...rest } = input;
 		const draft: WorkRecord = {
 			...rest,
 			v: 1,
@@ -258,7 +258,7 @@ export class SyncStore implements Store {
 			alias: "L-1",
 			aliases: aliases ? [...aliases] : [],
 			created: created ?? now,
-			updated: now,
+			updated: updated ?? now,
 			local: { ...local, log: trimLog(local.log ?? [{ at: now, what: "created", by: writer }]) },
 		};
 		const check = validate(draft);
