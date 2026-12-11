@@ -11,7 +11,7 @@ Zero runtime dependencies, ESM, Node 18 or newer.
   store.json  counter.json  records/<uid>.json  archive/<uid>.json  tombs.json  locks/
 ```
 
-`configHome` is ttt's own: `TTT_CONFIG_HOME`, else `%APPDATA%\ttt` on Windows, else `$XDG_CONFIG_HOME/ttt`, else `~/.config/ttt`. The project root is the main checkout. Every linked worktree, every submodule checkout and every submodule worktree maps to the superproject, so they all share one store. It is found from files alone, without spawning `git`. Set `TTT_CONFIG_HOME` in your login environment, not just one shell: the sb server and ttt must see the same value, or they find different stores.
+`configHome` is ttt's own: `TTT_CONFIG_HOME`, else `%APPDATA%\ttt` on Windows, else `$XDG_CONFIG_HOME/ttt`, else `~/.config/ttt`. The project root is the main checkout. Every linked worktree, every submodule checkout and every submodule worktree maps to the superproject, so they all share one store. The exception is a submodule that holds its own `.ttt/` folder, which is a separate ttt workspace: it and its worktrees are their own root. It is found from files alone, without spawning `git`. Set `TTT_CONFIG_HOME` in your login environment, not just one shell: the sb server and ttt must see the same value, or they find different stores.
 
 Folders are mode 0700 and files 0600. Writes go to a temporary file and are renamed into place. Each record has its own lock folder, and a lock is taken over only from a dead owner, never because it is old.
 
@@ -31,9 +31,9 @@ store.transact(r.uid, "pool", (rec) => {
 });
 ```
 
-- `.` exports everything: `openStore` / `openStoreAsync` (`info`, `init`, `setPrefix`, `setRemoteKeys`, `setBinding`, `setExt`, `list`, `tombs`, `get`, `create`, `transact`, `sweep`), the location helpers (`configHome`, `projectRoot`, `storeKey`, `storeDirFor`), `procStart`, and the errors (`StoreBusy`, `OwnershipError`, `BadRecordError`, `StoreRefused`).
-- `./rules` is the pure part. Nothing it imports touches a `node:` module: the types, `validate`, `allowed` (field ownership), `blocks`/`claimable`/`linkStateFrom`, the ops (`claimOp`, `releaseOp`, `untilOp`, `bindOp`, `shelveOp`, `reopenOp`), the time-block machine (`phase`, `step`, `TIME_BLOCK`), and the ids (`parseLink`, `resolveBare`, `refuseCrossSource`).
-- `transact(uid, writer, fn)` hands `fn` a deep clone and writes nothing when `fn` changed a field that the writer (`pool`, `mirror`, `watch`, `ttt`, `sync`) does not own. Unknown fields at any level pass through unchanged.
+- `.` exports everything: `openStore` / `openStoreAsync` (`info`, `init`, `setPrefix` (with `{ realias: true }` to re-alias every record), `setRemoteKeys`, `setBinding`, `setExt`, `updateExt`, `list`, `tombs`, `get`, `create` (with an optional `before(uid)` hook), `exclusive`, `transact`, `transactSteps`, `sweep`), the location helpers (`configHome`, `projectRoot`, `storeKey`, `storeDirFor`), `procStart`, and the errors (`StoreBusy`, `OwnershipError`, `BadRecordError`, `StoreRefused`, `StepRefused`).
+- `./rules` is the pure part. Nothing it imports touches a `node:` module: the types, `validate`, `allowed` (field ownership), `blocks`/`claimable`/`linkStateFrom`, the ops (`claimOp`, `releaseOp`, `untilOp`, `bindOp`, `shelveOp`, `reopenOp`, `handOp`), the time-block machine (`phase`, `step`, `TIME_BLOCK`), and the ids (`parseLink`, `resolveBare`, `refuseCrossSource`).
+- `transact(uid, writer, fn)` hands `fn` a deep clone and writes nothing when `fn` changed a field that the writer (`pool`, `mirror`, `watch`, `ttt`, `sync`) does not own. Unknown fields at any level pass through unchanged. `transactSteps(uid, writer, steps)` runs a chain of ops (say, unshelve and then claim) under one lock. It checks every intermediate record and writes only the last one; if any step is refused, it writes nothing and names that step.
 - The sync API never sleeps. A busy lock is retried until `waitMs` (default 0) runs out, then `StoreBusy` is thrown. The async API sleeps 50 ms between tries, for up to `waitMs` (default 10 000). It retries only the store's own busy locks: a `StoreBusy` thrown inside a `transact` callback is passed through, and the callback is not run again.
 
 The design is in pi-straw-boss `docs/specs/2026-12-11-work-store.md`.
