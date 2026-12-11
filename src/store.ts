@@ -28,7 +28,10 @@ export interface Store {
 	list(o?: { archived?: boolean }): { records: WorkRecord[]; bad: Bad[] };
 	tombs(): ReadonlyMap<string, Tomb>;
 	get(ref: string, o?: { archived?: boolean }): WorkRecord | undefined;
-	create(writer: Writer, input: NewRecord): WorkRecord;
+	/** `before(uid)` runs under the new record's lock right before the record is linked (sb writes its sidecar there); if it throws, no record is written. */
+	create(writer: Writer, input: NewRecord, o?: CreateOptions): WorkRecord;
+	/** Runs `fn` holding the store lock (migrations, init); the store's own calls inside it nest. Writes nothing itself. */
+	exclusive<T>(fn: () => T): T;
 	transact(uid: string, writer: Writer, fn: (r: WorkRecord) => WorkRecord | undefined): WorkRecord | undefined;
 	/** Applies the ops in order under one record lock, checking ownership and the schema of every intermediate record, and writes only the last. A refused step writes nothing. */
 	transactSteps(uid: string, writer: Writer, steps: readonly Step[]): WorkRecord | undefined;
@@ -37,7 +40,10 @@ export interface Store {
 /** One op of a `transactSteps` chain: an op from `./rules`, bound to its arguments. */
 export type Step = (r: WorkRecord) => WorkRecord | Refusal;
 type Promised<T> = { [K in keyof T]: T[K] extends (...a: infer A) => infer R ? (...a: A) => Promise<R> : never };
-export type AsyncStore = Promised<Store>;
+export type AsyncStore = Omit<Promised<Store>, "exclusive"> & { exclusive<T>(fn: () => T): Promise<T> };
+export interface CreateOptions {
+	before?: (uid: string) => void;
+}
 
 interface StoreFile {
 	v: 1;
@@ -90,6 +96,8 @@ export class SyncStore implements Store {
 	}
 	/** `fn` under the named lock (a uid, `_store` or `_counter`). */
 	withLock<T>(name: string, fn: () => T, o: Partial<LockOptions> = {}): T {
+		// The store lock is reentrant within this store, so `exclusive` can call init, setPrefix and the rest.
+		if (name === "_store" && this.storeHeld) return fn();
 		ensureDir(join(this.dir, "locks"));
 		const lock = this.lockPath(name);
 		let token: string;
@@ -99,11 +107,17 @@ export class SyncStore implements Store {
 			if (e instanceof StoreBusy) this.ownBusy.add(e);
 			throw e;
 		}
+		if (name === "_store") this.storeHeld = true;
 		try {
 			return fn();
 		} finally {
+			if (name === "_store") this.storeHeld = false;
 			release(lock, token);
 		}
+	}
+	private storeHeld = false;
+	exclusive<T>(fn: () => T): T {
+		return this.withLock("_store", fn);
 	}
 	private readStoreFile(): StoreFile | undefined {
 		return readJsonIfAny(this.storeFile) as StoreFile | undefined;
@@ -231,7 +245,7 @@ export class SyncStore implements Store {
 		const { records } = this.list(o);
 		return records.find((x) => x.alias === r) ?? records.find((x) => x.aliases.includes(r));
 	}
-	create(writer: Writer, input: NewRecord): WorkRecord {
+	create(writer: Writer, input: NewRecord, o: CreateOptions = {}): WorkRecord {
 		if (!WRITERS.includes(writer)) throw new StoreRefused(`unknown writer ${String(writer)}`);
 		const uid = input.uid ?? mintUid();
 		if (!UID.test(uid)) throw new StoreRefused(`uid ${uid} is not p_ and 10 base32`);
@@ -252,13 +266,18 @@ export class SyncStore implements Store {
 		const file = join(this.recordsDir, `${uid}.json`);
 		if (readRecordFile(file, uid) !== undefined || readRecordFile(join(this.archiveDir, `${uid}.json`), uid) !== undefined) throw new StoreRefused(`uid ${uid} exists`);
 		ensureDir(this.recordsDir);
-		draft.alias = this.withLock("_counter", () => {
-			const c = this.readCounter();
-			putJson(this.counterFile, { ...c, next: c.next + 1 });
-			return `${c.prefix}-${c.next}`;
+		// Record, then counter (the lock order); `before` runs under the record's lock, right before the link.
+		return this.withLock(uid, () => {
+			if (readRecordFile(file, uid) !== undefined) throw new StoreRefused(`uid ${uid} exists`);
+			draft.alias = this.withLock("_counter", () => {
+				const c = this.readCounter();
+				putJson(this.counterFile, { ...c, next: c.next + 1 });
+				return `${c.prefix}-${c.next}`;
+			});
+			o.before?.(uid);
+			if (!linkJson(file, draft)) throw new StoreRefused(`uid ${uid} exists`);
+			return draft;
 		});
-		if (!linkJson(file, draft)) throw new StoreRefused(`uid ${uid} exists`);
-		return draft;
 	}
 	transact(uid: string, writer: Writer, fn: (r: WorkRecord) => WorkRecord | undefined): WorkRecord | undefined {
 		return this.commit(uid, writer, (before) => {
@@ -358,7 +377,8 @@ export function openStoreAsync(dir: string, o: StoreOptions = {}): AsyncStore {
 		list: (x) => run(() => inner.list(x)),
 		tombs: () => run(() => inner.tombs()),
 		get: (r, x) => run(() => inner.get(r, x)),
-		create: (w, i) => run(() => inner.create(w, i)),
+		create: (w, i, c) => run(() => inner.create(w, i, c)),
+		exclusive: <T>(fn: () => T) => run(() => inner.exclusive(fn)),
 		transact: (u, w, f) => run(() => inner.transact(u, w, f)),
 		transactSteps: (u, w, st) => run(() => inner.transactSteps(u, w, st)),
 		sweep: (n) => run(() => inner.sweep(n)),
