@@ -198,6 +198,10 @@ export function validate(raw: unknown): WorkRecord | { bad: string } {
 		const rp = remoteProblem(raw.remote);
 		if (rp) return { bad: rp };
 	}
+	// RV-R001: offered work is never a ttt ticket (bound), never a person's (assigned or held by a user), so its reach cannot hide either.
+	const l = raw.local as Local;
+	if (l.reach !== undefined && (raw.remote !== undefined || (l.for !== undefined && "user" in l.for) || l.holder?.kind === "user"))
+		return { bad: "local.reach cannot sit with remote, for {user} or a user holder" };
 	if (raw.ext !== undefined && (!isObj(raw.ext) || !Object.values(raw.ext).every(isObj))) return { bad: "ext is not a map of namespaces" };
 	return raw as WorkRecord;
 }

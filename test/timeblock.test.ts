@@ -59,7 +59,8 @@ function records(): WorkRecord[] {
 			for (const off of OFFSETS)
 				for (const waits of [undefined, ["car:817d7ebf1"]])
 					for (const reach of [undefined, "offered" as const])
-					out.push(
+					// RV-R001: reach never sits with a remote or a user holder
+					if (!reach || (!remote && s.holder?.kind !== "user")) out.push(
 						record({
 							state: s.state,
 							...(s.holder ? { holder: s.holder } : {}),
@@ -181,7 +182,7 @@ test("the exhaustive walk: every op agrees with step, and the four properties ho
 			}
 		}
 	}
-	assert.ok(applied > 18000, `applied ${applied}`);
+	assert.ok(applied > 15000, `applied ${applied}`);
 	assert.ok(landed > 1000, `landed ${landed}`);
 });
 

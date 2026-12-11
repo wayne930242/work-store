@@ -27,6 +27,8 @@ export function claimOp(r: WorkRecord, holder: Holder, ctx: RuleCtx, o: { approv
 	log(next, { at: iso(ctx.now), what: "claimed", by: tag(holder) });
 	const to = step(phase(r, ctx.now), "claim", factsOf(next, ctx.now));
 	if (isRefusal(to)) return to;
+	// RV-R004: offered work is claimed only by the session the ctx names, for itself.
+	if (r.local.reach !== undefined && (holder.kind !== "session" || holder.session !== ctx.who?.session)) return refuse("reach", "offered work is claimed only by the offered session, for itself");
 	const bl = blocks(r, { ...ctx, ...(o.approvedBy ? { approvedBy: o.approvedBy } : {}) });
 	if (bl.length) return refuse("blocks", bl.map((b) => b.text).join("; "));
 	return land(r, next, "claim", ctx.now);
@@ -110,5 +112,6 @@ export function handOp(r: WorkRecord, holder: Holder, now: number): WorkRecord |
 	if (isRefusal(out)) return out;
 	if (!was || was.kind !== holder.kind) return refuse("holder", `a ${was?.kind ?? "free"} holder is handed only within its kind, not to a ${holder.kind}`);
 	if (sameHolder(was, holder)) return refuse("holder", "the record already has this holder");
+	if (r.local.reach !== undefined && holder.kind !== "session") return refuse("reach", "offered work is handed only to a session");
 	return out;
 }

@@ -4,11 +4,12 @@ import os from "node:os";
 import { join } from "node:path";
 import { BadRecordError, OwnershipError, StepRefused, StoreBusy, StoreRefused } from "./errors.js";
 import { isRefusal, type Refusal } from "./timeblock.js";
+import { linkStateFrom } from "./blocks.js";
 import { ensureDir, linkJson, putJson, readJsonIfAny } from "./fsutil.js";
 import { storeKey as storeKeyOf } from "./location.js";
 import { acquire, release, type LockOptions } from "./lock.js";
 import { allowed, changedFields } from "./owners.js";
-import { ended, isBad, LOG_KEEP, PREFIX, UID, validate, WRITERS, type Bad, type Binding, type Holder, type NewRecord, type StoreInfo, type Tomb, type WorkRecord, type Writer } from "./schema.js";
+import { ended, isBad, LOG_KEEP, PREFIX, UID, validate, WRITERS, type Bad, type Binding, type Holder, type LinkState, type NewRecord, type StoreInfo, type Tomb, type WorkRecord, type Writer } from "./schema.js";
 import { readRecordFile } from "./recordfile.js";
 import { sweepStore, TombCache } from "./sweep.js";
 
@@ -31,6 +32,8 @@ export interface Store {
 	/** A record with `local.reach` is left out unless `reach: true` (0.2.1). */
 	list(o?: { archived?: boolean; reach?: boolean }): { records: WorkRecord[]; bad: Bad[] };
 	tombs(): ReadonlyMap<string, Tomb>;
+	/** `linkStateFrom` over every live record, offered ones included, and the tombs, with the store's binding: link states only, never content (RV-R002). */
+	linkStates(): (token: string) => LinkState | undefined;
 	/** Like `list`, a record with `local.reach` is not found unless `reach: true`. */
 	get(ref: string, o?: { archived?: boolean; reach?: boolean }): WorkRecord | undefined;
 	/** `before(uid)` runs under the new record's lock right before the record is linked (sb writes its sidecar there); if it throws, no record is written. */
@@ -337,6 +340,9 @@ export class SyncStore implements Store {
 	tombs(): ReadonlyMap<string, Tomb> {
 		return this.tombCache.get();
 	}
+	linkStates(): (token: string) => LinkState | undefined {
+		return linkStateFrom(this.list({ reach: true }).records, this.tombs(), this.info()?.binding);
+	}
 	get(ref: string, o: { archived?: boolean; reach?: boolean } = {}): WorkRecord | undefined {
 		const r = ref.startsWith("local:") ? ref.slice(6) : ref.startsWith("item:") ? ref.slice(5) : ref;
 		if (UID.test(r)) {
@@ -422,6 +428,8 @@ export class SyncStore implements Store {
 			if (!got) return undefined;
 			if ("bad" in got) throw new BadRecordError(file, got.bad);
 			const before = got.rec;
+			// RV-R003: to ttt and sync a reach record is absent; the callback never sees it and nothing is written.
+			if (before.local.reach !== undefined && (writer === "ttt" || writer === "sync")) return undefined;
 			const after = run(before);
 			if (after === undefined) return undefined;
 			after.updated = iso();
@@ -487,6 +495,7 @@ export function openStoreAsync(dir: string, o: StoreOptions = {}): AsyncStore {
 		setExt: (ns, v) => run(() => inner.setExt(ns, v)),
 		list: (x) => run(() => inner.list(x)),
 		tombs: () => run(() => inner.tombs()),
+		linkStates: () => run(() => inner.linkStates()),
 		get: (r, x) => run(() => inner.get(r, x)),
 		create: (w, i, c) => run(() => inner.create(w, i, c)),
 		exclusive: <T>(fn: () => T, ..._sync: Sync<T>) => run(() => (inner.exclusive as (f: () => unknown) => unknown)(fn) as T),

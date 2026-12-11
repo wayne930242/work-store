@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { OwnershipError, openStore } from "../src/index.js";
+import { OwnershipError, openStore, StoreRefused } from "../src/index.js";
 import type { Holder, Local, WorkRecord, Writer } from "../src/schema.js";
 import { DEVICE, iso, plant, record, REMOTE, SESSION, storeDir, T0, USER } from "./helpers.js";
 
@@ -12,10 +12,15 @@ function attempt(base: WorkRecord, writer: Writer, change: Change): "ok" | "refu
 	const file = plant(dir, base);
 	const text = readFileSync(file, "utf8");
 	try {
-		openStore(dir).transact(base.uid, writer, (r) => (change(r) as WorkRecord | undefined) ?? r);
+		const out = openStore(dir).transact(base.uid, writer, (r) => (change(r) as WorkRecord | undefined) ?? r);
+		// A reach record reads as absent to ttt and sync (RV-R003): nothing is written.
+		if (out === undefined) {
+			assert.equal(readFileSync(file, "utf8"), text);
+			return "refused";
+		}
 		return "ok";
 	} catch (e) {
-		if (!(e instanceof OwnershipError)) throw e;
+		if (!(e instanceof OwnershipError || e instanceof StoreRefused)) throw e;
 		assert.equal(readFileSync(file, "utf8"), text, "a refused write leaves the file unchanged");
 		return "refused";
 	}

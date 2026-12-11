@@ -102,6 +102,6 @@ test("a reach-offered record blocks everyone but the offered sessions, and appro
 	assert.deepEqual(kinds(r, ctx({ offered })), ["reach"]);
 	assert.equal(claimable(r, ctx({ who: { session: "01a253b4-aaaa" }, offered })), true);
 	const out = claimOp(r, DEVICE, ctx({ who: { device: "box2" }, offered }), { approvedBy: "01a253b4-aaaa" });
-	assert.ok("refused" in out && out.code === "blocks");
+	assert.ok("refused" in out && out.code === "reach", "RV-R004 refuses a device claim of offered work first");
 	assert.ok(!("refused" in claimOp(r, SESSION, ctx({ who: { session: "01a253b4-aaaa" }, offered: ["01a253b4-aaaa"] }))));
 });
