@@ -67,6 +67,7 @@ export function projectRoot(folder: string): { root: string; git: boolean } {
 function rootOf(dir: string, kind: "dir" | "file"): string {
 	const dot = path.join(dir, ".git");
 	let common: string;
+	let linked = false;
 	if (kind === "dir") common = dot;
 	else {
 		const line = readLine(dot);
@@ -78,6 +79,7 @@ function rootOf(dir: string, kind: "dir" | "file"): string {
 			return dir;
 		}
 		if (path.basename(path.dirname(g)) === "worktrees") {
+			linked = true;
 			const back = readLine(path.join(g, "gitdir")), cd = readLine(path.join(g, "commondir"));
 			if (!back || !cd || !same(path.resolve(g, back), dot)) return dir;
 			try {
@@ -88,26 +90,52 @@ function rootOf(dir: string, kind: "dir" | "file"): string {
 		} else if (g.split(path.sep).includes("modules") && aboveFirstDotGit(g) !== undefined) common = g;
 		else return dir;
 	}
-	return (common.split(path.sep).includes("modules") && submoduleWithTtt(common, dir)) || (aboveFirstDotGit(common) ?? common);
+	return (common.split(path.sep).includes("modules") && submoduleWithTtt(common, linked ? undefined : dir)) || (aboveFirstDotGit(common) ?? common);
 }
 const isDir = (p: string) => kindOf(p) === "dir";
-/** A module git folder's checkout, from its `core.worktree`. */
+/** `core.worktree` of a git folder: `config.worktree` first (extensions.worktreeConfig), then `config`. */
 function worktreeOf(gitdir: string): string | undefined {
-	const config = readLine(path.join(gitdir, "config"));
-	const m = config && /^\s*worktree\s*=\s*(.+?)\s*$/m.exec(config);
-	return m ? path.resolve(gitdir, m[1]!) : undefined;
+	for (const name of ["config.worktree", "config"]) {
+		const m = /^\s*worktree\s*=\s*(.+?)\s*$/m.exec(readLine(path.join(gitdir, name)) ?? "");
+		if (m) return path.resolve(gitdir, m[1]!);
+	}
+	return undefined;
 }
-/** The nearest submodule, innermost first, whose checkout holds its own `.ttt/` (a separate ttt workspace keeps its own store); undefined maps to the superproject (Q2). */
-function submoduleWithTtt(common: string, here: string): string | undefined {
+/** The path a superproject's `.gitmodules` gives the submodule named `name`. */
+function gitmodulesPath(superproject: string, name: string): string | undefined {
+	const text = readLine(path.join(superproject, ".gitmodules"));
+	if (!text) return undefined;
+	let current: string | undefined;
+	for (const line of text.split(/\r?\n/)) {
+		const head = /^\s*\[submodule\s+"(.+)"\]\s*$/.exec(line);
+		if (head) current = head[1];
+		else if (current === name) {
+			const m = /^\s*path\s*=\s*(.+?)\s*$/.exec(line);
+			if (m) return path.resolve(superproject, m[1]!);
+		}
+	}
+	return undefined;
+}
+/** The nearest submodule, innermost first, whose main checkout holds its own `.ttt/` (a separate ttt workspace keeps its own store); undefined maps to the superproject (Q2).
+ * Each level's checkout is its `core.worktree`, else (for the innermost level, reached from its own checkout) `here`, else the path the enclosing checkout's `.gitmodules`
+ * gives the module's name. A linked worktree passes no `here`: it maps to the module's main checkout, never to itself. */
+function submoduleWithTtt(common: string, here: string | undefined): string | undefined {
 	const segs = common.split(path.sep);
 	const g = segs.indexOf(".git");
 	if (g < 0 || segs[g + 1] !== "modules") return undefined;
-	const levels: number[] = [];
-	for (let j = g + 2; j < segs.length; j++) if (segs[j] === "modules") levels.push(j);
-	// The module git folders, innermost (common itself) first.
-	const gitdirs = [common, ...levels.reverse().map((j) => segs.slice(0, j).join(path.sep))];
-	for (const [i, gd] of gitdirs.entries()) {
-		const checkout = worktreeOf(gd) ?? (i === 0 ? here : undefined);
+	const marks: number[] = [];
+	for (let j = g + 1; j < segs.length; j++) if (segs[j] === "modules") marks.push(j);
+	let parent = segs.slice(0, g).join(path.sep) || path.sep;
+	const checkouts: (string | undefined)[] = [];
+	for (const [k, m] of marks.entries()) {
+		const end = marks[k + 1] ?? segs.length;
+		const gitdir = segs.slice(0, end).join(path.sep), name = segs.slice(m + 1, end).join("/");
+		const innermost = k === marks.length - 1;
+		const checkout = worktreeOf(gitdir) ?? (innermost ? here : undefined) ?? (parent ? gitmodulesPath(parent, name) : undefined);
+		checkouts.push(checkout);
+		parent = checkout ?? "";
+	}
+	for (const checkout of checkouts.reverse())
 		if (checkout && isDir(path.join(checkout, ".ttt"))) {
 			try {
 				return physical(checkout);
@@ -115,7 +143,6 @@ function submoduleWithTtt(common: string, here: string): string | undefined {
 				return checkout;
 			}
 		}
-	}
 	return undefined;
 }
 
