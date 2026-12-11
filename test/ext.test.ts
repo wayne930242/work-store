@@ -34,3 +34,15 @@ test("updateExt passes a copy, removes a namespace on undefined, and the async s
 	const info = await openStoreAsync(dir).updateExt("ttt", (old) => ({ fresh: old === undefined }));
 	assert.deepEqual(info.ext.ttt, { fresh: true });
 });
+
+test("a store.json write nested in an updateExt callback throws, and nothing is lost (RV-F005)", () => {
+	const dir = storeDir(), s = openStore(dir);
+	s.init({ root: "/r" });
+	assert.throws(() => s.updateExt("ttt", () => { s.setBinding({ source: "linear", targets: ["MP"] }); return { board: 1 }; }), /updateExt/);
+	assert.throws(() => s.updateExt("ttt", () => { s.setExt("sb", { x: 1 }); return { board: 1 }; }), /updateExt/);
+	assert.equal(s.info()?.binding, undefined);
+	assert.equal(s.info()?.ext.ttt, undefined);
+	// inside exclusive, the store's own calls still nest
+	s.exclusive(() => { s.setExt("sb", { y: 1 }); s.updateExt("ttt", () => ({ z: 1 })); });
+	assert.deepEqual(s.info()?.ext, { sb: { y: 1 }, ttt: { z: 1 } });
+});

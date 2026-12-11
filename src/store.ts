@@ -33,8 +33,10 @@ export interface Store {
 	get(ref: string, o?: { archived?: boolean }): WorkRecord | undefined;
 	/** `before(uid)` runs under the new record's lock right before the record is linked (sb writes its sidecar there); if it throws, no record is written. */
 	create(writer: Writer, input: NewRecord, o?: CreateOptions): WorkRecord;
-	/** Runs `fn` holding the store lock (migrations, init); the store's own calls inside it nest. Writes nothing itself. */
-	exclusive<T>(fn: () => T): T;
+	/** Runs `fn` holding the store lock (migrations, init); the store's own calls inside it nest. Writes nothing itself. `fn` must be synchronous (a promise or thenable
+	 * result is refused): a migration uses the sync store with an explicit waitMs. The store lock guards store.json and migration only: it does not block other
+	 * processes' create or transact. */
+	exclusive<T>(fn: () => T, ..._sync: Sync<T>): T;
 	transact(uid: string, writer: Writer, fn: (r: WorkRecord) => WorkRecord | undefined): WorkRecord | undefined;
 	/** Applies the ops in order under one record lock, checking ownership and the schema of every intermediate record, and writes only the last. A refused step writes nothing. */
 	transactSteps(uid: string, writer: Writer, steps: readonly Step[]): WorkRecord | undefined;
@@ -43,7 +45,10 @@ export interface Store {
 /** One op of a `transactSteps` chain: an op from `./rules`, bound to its arguments. */
 export type Step = (r: WorkRecord) => WorkRecord | Refusal;
 type Promised<T> = { [K in keyof T]: T[K] extends (...a: infer A) => infer R ? (...a: A) => Promise<R> : never };
-export type AsyncStore = Omit<Promised<Store>, "exclusive"> & { exclusive<T>(fn: () => T): Promise<T> };
+export type AsyncStore = Omit<Promised<Store>, "exclusive"> & { exclusive<T>(fn: () => T, ..._sync: Sync<T>): Promise<T> };
+/** Refuses, at the type level, a callback that returns a promise or any thenable. */
+type Sync<T> = T extends { then: unknown } ? [never] : [];
+const isThenable = (v: unknown) => (typeof v === "object" || typeof v === "function") && v !== null && typeof (v as { then?: unknown }).then === "function";
 export interface CreateOptions {
 	before?: (uid: string) => void;
 }
@@ -99,8 +104,12 @@ export class SyncStore implements Store {
 	}
 	/** `fn` under the named lock (a uid, `_store` or `_counter`). */
 	withLock<T>(name: string, fn: () => T, o: Partial<LockOptions> = {}): T {
-		// The store lock is reentrant within this store, so `exclusive` can call init, setPrefix and the rest.
-		if (name === "_store" && this.storeHeld) return fn();
+		if (name === "_store") {
+			// A nested store.json write inside an updateExt callback would be overwritten by the outer write: refuse it.
+			if (this.inExtCallback) throw new StoreRefused("store.json writes are refused inside an updateExt callback");
+			// Reentrant only inside exclusive, so a migration can call init, setPrefix and the rest.
+			if (this.inExclusive) return fn();
+		}
 		ensureDir(join(this.dir, "locks"));
 		const lock = this.lockPath(name);
 		let token: string;
@@ -110,17 +119,25 @@ export class SyncStore implements Store {
 			if (e instanceof StoreBusy) this.ownBusy.add(e);
 			throw e;
 		}
-		if (name === "_store") this.storeHeld = true;
 		try {
 			return fn();
 		} finally {
-			if (name === "_store") this.storeHeld = false;
 			release(lock, token);
 		}
 	}
-	private storeHeld = false;
-	exclusive<T>(fn: () => T): T {
-		return this.withLock("_store", fn);
+	private inExclusive = false;
+	private inExtCallback = false;
+	exclusive<T>(fn: () => T, ..._sync: Sync<T>): T {
+		return this.withLock("_store", () => {
+			this.inExclusive = true;
+			try {
+				const out = fn();
+				if (isThenable(out)) throw new StoreRefused("exclusive takes a synchronous callback: the store lock would be released at its first await");
+				return out;
+			} finally {
+				this.inExclusive = false;
+			}
+		});
 	}
 	private readStoreFile(): StoreFile | undefined {
 		return readJsonIfAny(this.storeFile) as StoreFile | undefined;
@@ -266,7 +283,13 @@ export class SyncStore implements Store {
 		return this.withLock("_store", () => {
 			const s = this.needStore();
 			const { [ns]: old, ...rest } = s.ext ?? {};
-			const value = fn(old === undefined ? undefined : (structuredClone(old) as Record<string, unknown>));
+			this.inExtCallback = true;
+			let value: Record<string, unknown> | undefined;
+			try {
+				value = fn(old === undefined ? undefined : (structuredClone(old) as Record<string, unknown>));
+			} finally {
+				this.inExtCallback = false;
+			}
 			if (value !== undefined && (typeof value !== "object" || value === null || Array.isArray(value))) throw new StoreRefused("an ext value is an object");
 			const next: StoreFile = { ...s, ext: value === undefined ? rest : { ...rest, [ns]: structuredClone(value) } };
 			putJson(this.storeFile, next);
@@ -448,7 +471,7 @@ export function openStoreAsync(dir: string, o: StoreOptions = {}): AsyncStore {
 		tombs: () => run(() => inner.tombs()),
 		get: (r, x) => run(() => inner.get(r, x)),
 		create: (w, i, c) => run(() => inner.create(w, i, c)),
-		exclusive: <T>(fn: () => T) => run(() => inner.exclusive(fn)),
+		exclusive: <T>(fn: () => T, ..._sync: Sync<T>) => run(() => (inner.exclusive as (f: () => unknown) => unknown)(fn) as T),
 		transact: (u, w, f) => run(() => inner.transact(u, w, f)),
 		transactSteps: (u, w, st) => run(() => inner.transactSteps(u, w, st)),
 		sweep: (n) => run(() => inner.sweep(n)),
