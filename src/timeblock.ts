@@ -29,7 +29,7 @@ export const refuse = (code: RefusalCode, reason: string): Refusal => ({ refused
 export const isRefusal = (v: unknown): v is Refusal => typeof v === "object" && v !== null && (v as Refusal).refused === true;
 
 const OPEN_BLOCKED: LifeState[] = ["pool-open", "ttt-open", "pool-blocked", "ttt-blocked"];
-/** Every row. Rows 1–8 are the shared-pool spec's (2b added for projects without a binding); 9–20 are the store's own operations. */
+/** Every row. Rows 1–8 are the shared-pool spec's (2b added for projects without a binding); 9–21 are the store's own operations. */
 export const TIME_BLOCK: readonly Transition[] = [
 	{ row: "1", from: ["todo-blocked"], event: "arrive", to: ["todo-ready"], facts: "the time arrives; told once" },
 	{ row: "2", from: ["todo-blocked"], event: "move", to: ["pool-blocked"], facts: "until less than 24 h away; sb offers the move past 30 min, a move by hand under 30 min is allowed" },
@@ -42,9 +42,9 @@ export const TIME_BLOCK: readonly Transition[] = [
 	{ row: "8", from: ["ttt-open"], event: "claim", to: ["claimed"], facts: "" },
 	{ row: "9", from: ["todo-ready"], event: "move", to: ["pool-open"], facts: "a plain todo move to the pool" },
 	{ row: "10", from: ["claimed"], event: "return", to: OPEN_BLOCKED, facts: "by remote and by the carried until" },
-	{ row: "11", from: ["pool-open"], event: "park", to: ["pool-blocked"], facts: "untilOp with a future time" },
-	{ row: "12", from: ["ttt-open"], event: "park", to: ["ttt-blocked"], facts: "untilOp with a future time" },
-	{ row: "13", from: ["pool-blocked", "ttt-blocked"], event: "unpark", to: ["pool-open", "ttt-open"], facts: "untilOp clears until or sets a past time" },
+	{ row: "11", from: ["pool-open", "pool-blocked"], event: "park", to: ["pool-blocked"], facts: "untilOp with any future time (a blocked record re-parks, earlier or later)" },
+	{ row: "12", from: ["ttt-open", "ttt-blocked"], event: "park", to: ["ttt-blocked"], facts: "the same" },
+	{ row: "13", from: ["pool-blocked", "ttt-blocked", "pool-open", "ttt-open"], event: "unpark", to: ["pool-open", "ttt-open"], facts: "untilOp clears until or sets a past time (an open record clears a stale one)" },
 	{ row: "14", from: ["pool-open"], event: "bind", to: ["ttt-open"], facts: "promotion by a D7 rule" },
 	{ row: "15", from: ["claimed", "backlog"], event: "bind", to: ["claimed", "backlog"], facts: "promotion while held, or of a backlog record: the same state" },
 	{ row: "16", from: OPEN_BLOCKED, event: "shelve", to: ["backlog"], facts: "ttt only" },
@@ -53,6 +53,8 @@ export const TIME_BLOCK: readonly Transition[] = [
 	{ row: "19", from: ["ended"], event: "reopen", to: OPEN_BLOCKED, facts: "ttt on local-only records; sync when the bound remote reopens; the tomb is removed" },
 	{ row: "20", from: ["claimed"], event: "park", to: ["claimed"], facts: "untilOp on a held record by its holder's side; the todo or holder carries the block" },
 	{ row: "20", from: ["claimed"], event: "unpark", to: ["claimed"], facts: "the same" },
+	{ row: "21", from: ["backlog"], event: "park", to: ["backlog"], facts: "untilOp on a backlog record; the until applies once it is unshelved" },
+	{ row: "21", from: ["backlog"], event: "unpark", to: ["backlog"], facts: "the same" },
 ];
 
 const DAY = 24 * 3600_000, OFFER = 30 * 60_000;
@@ -81,13 +83,13 @@ function target(s: LifeState, e: TimeEvent, f: TimeFacts): LifeState | Refusal {
 		case "reopen":
 			return family(f, future(f));
 		case "park":
-			if (s === "claimed") return s;
+			if (s === "claimed" || s === "backlog") return s;
 			if (!future(f)) return refuse("transition", "park needs a future until");
-			return s === "pool-open" ? "pool-blocked" : "ttt-blocked";
+			return s.startsWith("pool-") ? "pool-blocked" : "ttt-blocked";
 		case "unpark":
-			if (s === "claimed") return s;
+			if (s === "claimed" || s === "backlog") return s;
 			if (future(f)) return refuse("transition", "unpark needs no until or a past one");
-			return s === "pool-blocked" ? "pool-open" : "ttt-open";
+			return s.startsWith("pool-") ? "pool-open" : "ttt-open";
 		case "shelve":
 			return "backlog";
 		case "end":

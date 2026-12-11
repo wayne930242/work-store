@@ -208,3 +208,27 @@ test("rows 20, 16 and 19", () => {
 	const r2 = reopenOp(doneBound, NOW);
 	assert.ok(!isRefusal(r2) && phase(r2, NOW) === "ttt-blocked", "row 19 bound");
 });
+
+test("untilOp re-parks a blocked record, clears a stale until on an open one, and edits a backlog record's until (RV-F002)", () => {
+	for (const remote of [undefined, REMOTE]) {
+		const fam = remote ? "ttt" : "pool";
+		const blocked = record({ ...(remote ? { remote } : {}), local: { until: iso(NOW + 2 * H) } });
+		for (const t of [NOW + H, NOW + 5 * H]) {
+			const out = untilOp(blocked, iso(t), NOW);
+			assert.ok(!isRefusal(out) && phase(out, NOW) === `${fam}-blocked` && out.local.until === iso(t));
+		}
+		const stale = record({ ...(remote ? { remote } : {}), local: { until: iso(NOW - H) } });
+		for (const u of [null, iso(NOW - 2 * H)]) {
+			const out = untilOp(stale, u, NOW);
+			assert.ok(!isRefusal(out) && phase(out, NOW) === `${fam}-open`);
+		}
+		assert.equal(step(`${fam}-blocked`, "park", { now: NOW, until: NOW + H }), `${fam}-blocked`);
+		assert.equal(step(`${fam}-open`, "unpark", { now: NOW, until: null }), `${fam}-open`);
+		assert.ok(isRefusal(step(`${fam}-blocked`, "park", { now: NOW, until: NOW - 1 })));
+	}
+	const backlog = record({ state: "backlog" });
+	for (const u of [iso(NOW + H), null, iso(NOW - H)]) {
+		const out = untilOp(backlog, u, NOW);
+		assert.ok(!isRefusal(out) && phase(out, NOW) === "backlog");
+	}
+});
