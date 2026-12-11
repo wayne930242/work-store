@@ -77,3 +77,16 @@ test("a record held by a user, session or device is not claimable; a backlog rec
 	assert.equal(claimable(record(), ctx()), true);
 	assert.equal(claimable(record({ state: "done" }), ctx()), false);
 });
+
+test("ticket: links honour the binding's source and targets when given (RV-F006)", () => {
+	const mp = record({ state: "done", remote: REMOTE });
+	const gh = record({ state: "done", remote: { source: "github", target: "o/r", id: "MP-9" } });
+	const tombs = new Map<string, Tomb>([["p_aaaaaaaaac", { state: "done", ended: iso(T0), swept: iso(T0), remote: { source: "linear", target: "OPS", id: "OPS-1" } }]]);
+	const bound = linkStateFrom([mp, gh], tombs, { source: "linear", targets: ["MP", "QA"] });
+	assert.equal(bound("ticket:MP-6804"), "landed");
+	assert.equal(bound("ticket:MP-9"), undefined);
+	assert.equal(bound("ticket:OPS-1"), undefined);
+	const any = linkStateFrom([mp, gh], tombs);
+	assert.equal(any("ticket:MP-9"), "landed");
+	assert.equal(any("ticket:OPS-1"), "landed");
+});

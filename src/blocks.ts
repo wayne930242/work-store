@@ -1,5 +1,5 @@
 // Blocks and claimability (spec §6). Pure: no `node:` import.
-import type { LinkState, Tomb, WorkRecord } from "./schema.js";
+import type { Binding, LinkState, Tomb, WorkRecord } from "./schema.js";
 
 export interface RuleCtx {
 	now: number;
@@ -51,14 +51,15 @@ export function claimable(r: WorkRecord, ctx: RuleCtx): boolean {
 
 const ofState = (s: string): LinkState => (s === "done" ? "landed" : s === "dropped" ? "dropped" : "open");
 /** Resolves `item:` links from the records (done → landed, dropped → dropped, else open) and `ticket:` links from an ended bound record, then from the tombs of swept
- * records. Anything else is undefined, so `blocks` falls back to the waiter's `local.reached`. */
-export function linkStateFrom(records: readonly WorkRecord[], tombs: ReadonlyMap<string, Tomb>): (token: string) => LinkState | undefined {
+ * records. With `binding`, a `ticket:` matches only a remote of its source and one of its targets (§7). Anything else is undefined, so `blocks` falls back to the waiter's `local.reached`. */
+export function linkStateFrom(records: readonly WorkRecord[], tombs: ReadonlyMap<string, Tomb>, binding?: Binding): (token: string) => LinkState | undefined {
+	const inBinding = (r: { source: string; target: string }) => !binding || (r.source === binding.source && binding.targets.includes(r.target));
 	const byUid = new Map<string, WorkRecord>(), byTicket = new Map<string, WorkRecord>(), tombByTicket = new Map<string, Tomb>();
 	for (const r of records) {
 		byUid.set(r.uid, r);
-		if (r.remote) byTicket.set(r.remote.id, r);
+		if (r.remote && inBinding(r.remote)) byTicket.set(r.remote.id, r);
 	}
-	for (const t of tombs.values()) if (t.remote) tombByTicket.set(t.remote.id, t);
+	for (const t of tombs.values()) if (t.remote && inBinding(t.remote)) tombByTicket.set(t.remote.id, t);
 	return (token) => {
 		if (token.startsWith("item:")) {
 			const id = token.slice(5), r = byUid.get(id);
