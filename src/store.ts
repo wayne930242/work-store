@@ -8,7 +8,7 @@ import { ensureDir, linkJson, putJson, readJsonIfAny } from "./fsutil.js";
 import { storeKey as storeKeyOf } from "./location.js";
 import { acquire, release, type LockOptions } from "./lock.js";
 import { allowed, changedFields } from "./owners.js";
-import { ended, isBad, LOG_KEEP, PREFIX, UID, validate, WRITERS, type Bad, type Binding, type NewRecord, type StoreInfo, type Tomb, type WorkRecord, type Writer } from "./schema.js";
+import { ended, isBad, LOG_KEEP, PREFIX, UID, validate, WRITERS, type Bad, type Binding, type Holder, type NewRecord, type StoreInfo, type Tomb, type WorkRecord, type Writer } from "./schema.js";
 import { readRecordFile } from "./recordfile.js";
 import { sweepStore, TombCache } from "./sweep.js";
 
@@ -384,6 +384,10 @@ export class SyncStore implements Store {
 			steps.forEach((run, i) => {
 				const next = run(structuredClone(cur));
 				if (isRefusal(next)) throw new StepRefused(i + 1, next);
+				// A B2 drop or a release of another side's holder must be its own write, so sb's look sees `dropped` (or the return) and tells the holder.
+				const h = cur.local.holder;
+				if (i < steps.length - 1 && h && !next.local.holder && !holderSide(writer, h))
+					throw new StepRefused(i + 1, { code: "holder", reason: `${writer} ends a ${h.kind} holder's claim: write that step alone` });
 				checkWrite(writer, cur, next, `step ${i + 1}`);
 				cur = next;
 			});
@@ -431,6 +435,7 @@ export class SyncStore implements Store {
 		return sweepStore(this, now);
 	}
 }
+const holderSide = (w: Writer, h: Holder) => (h.kind === "user" ? w === "ttt" : h.kind === "device" ? w === "pool" : w === "pool" || w === "mirror");
 /** Ownership, then the schema, of one write from `before` to `after`. */
 function checkWrite(writer: Writer, before: WorkRecord, after: WorkRecord, where?: string) {
 	const may = allowed(writer, before, after);

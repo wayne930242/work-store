@@ -40,3 +40,21 @@ test("return then shelve; a refused step writes nothing and names the step", asy
 	const out = await openStoreAsync(dir).transactSteps(base.uid, "ttt", [(r) => releaseOp(r, { now: T0, why: "x", outcome: "returned", until: iso(T0 + 1) }), (r) => shelveOp(r, "backlog", T0)]);
 	assert.equal(out?.local.state, "backlog");
 });
+
+test("a chain whose non-final step drops or releases another side's holder is refused (RV-F007)", () => {
+	const dir = storeDir(), base = record({ state: "claimed", holder: SESSION });
+	const file = plant(dir, base);
+	const text = readFileSync(file, "utf8");
+	const s = openStore(dir);
+	assert.throws(
+		() => s.transactSteps(base.uid, "ttt", [(r) => releaseOp(r, { now: T0, why: "b2", outcome: "dropped" }), (r) => reopenOp(r, T0), (r) => claimOp(r, USER, ctx({ user: "weihung" }))]),
+		(e: unknown) => e instanceof StepRefused && e.step === 1 && e.refusal.code === "holder",
+	);
+	assert.equal(readFileSync(file, "utf8"), text);
+	// the B2 drop as its own write stays allowed
+	assert.equal(s.transactSteps(base.uid, "ttt", [(r) => releaseOp(r, { now: T0, why: "b2", outcome: "dropped" })])?.local.state, "dropped");
+	// the holder's own side may release and go on in one chain
+	const own = record({ state: "claimed", holder: USER });
+	plant(dir, own);
+	assert.equal(s.transactSteps(own.uid, "ttt", [(r) => releaseOp(r, { now: T0, why: "x", outcome: "returned" }), (r) => shelveOp(r, "backlog", T0)])?.local.state, "backlog");
+});
