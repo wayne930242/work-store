@@ -60,3 +60,10 @@ test("parseLink reads the six kinds", () => {
 	assert.deepEqual(parseLink("item:p_k3f7qa2bcd"), { kind: "item", ref: "p_k3f7qa2bcd" });
 	for (const bad of ["car:xyz", "item:p_1", "nope:1", "ticket:", "MP-1"]) assert.equal(parseLink(bad), undefined, bad);
 });
+
+test("local aliases resolve case-insensitively (RV-F009)", () => {
+	const index = new Map([["L-3", "p_aaaaaaaaaa"], ["GAM-1", "p_cccccccccc"]]);
+	assert.deepEqual(resolveBare("l-3", info(), index), { kind: "local", alias: "L-3", uid: "p_aaaaaaaaaa" });
+	assert.deepEqual(resolveBare("gam-1", info({ remoteKeys: ["MP"] }), index), { kind: "local", alias: "GAM-1", uid: "p_cccccccccc" });
+	assert.deepEqual(resolveBare("local:gam-1", info(), index), { kind: "local", alias: "GAM-1", uid: "p_cccccccccc" });
+});

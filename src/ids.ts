@@ -30,19 +30,26 @@ const KEYED = /^([A-Za-z][A-Za-z0-9]*)-([1-9][0-9]*)$/;
 /** What a typed id names (spec §7). `aliases` is the alias → uid index from `list()`, holding both aliases and old aliases. */
 export function resolveBare(input: string, info: StoreInfo, aliases: ReadonlyMap<string, string>): BareRef {
 	const s = input.trim();
+	/** Aliases are upper case; a typed one matches in any case. */
+	const find = (a: string): [string, string] | undefined => {
+		const exact = aliases.get(a);
+		if (exact) return [a, exact];
+		const up = a.toUpperCase();
+		for (const [k, v] of aliases) if (k.toUpperCase() === up) return [k, v];
+		return undefined;
+	};
+	const local = (a: string): BareRef => {
+		const hit = find(a);
+		return hit ? { kind: "local", alias: hit[0], uid: hit[1] } : { kind: "local", alias: a };
+	};
 	if (s.startsWith("item:")) return UID.test(s.slice(5)) ? { kind: "item", uid: s.slice(5) } : { kind: "unknown", input };
 	if (s.startsWith("ticket:")) return s.length > 7 ? { kind: "ticket", id: s.slice(7) } : { kind: "unknown", input };
-	if (s.startsWith("local:")) {
-		const alias = s.slice(6);
-		const uid = aliases.get(alias);
-		return { kind: "local", alias, ...(uid ? { uid } : {}) };
-	}
+	if (s.startsWith("local:")) return local(s.slice(6));
 	if (UID.test(s)) return { kind: "item", uid: s };
 	const remote = info.remoteKeys;
 	if (/^[1-9][0-9]*$/.test(s)) {
 		if (remote.length) return { kind: "ticket", id: `${remote[0]}-${s}` };
-		const alias = `${info.prefix}-${s}`, uid = aliases.get(alias);
-		return { kind: "local", alias, ...(uid ? { uid } : {}) };
+		return local(`${info.prefix}-${s}`);
 	}
 	const m = KEYED.exec(s);
 	if (m) {
@@ -50,9 +57,8 @@ export function resolveBare(input: string, info: StoreInfo, aliases: ReadonlyMap
 		const rk = remote.find((k) => k.toUpperCase() === key);
 		if (rk) return { kind: "ticket", id: `${rk}-${m[2]}` };
 	}
-	const uid = aliases.get(s);
-	if (uid) return { kind: "local", alias: s, uid };
-	if (m && m[1]!.toUpperCase() === info.prefix) return { kind: "local", alias: `${info.prefix}-${m[2]}` };
+	if (find(s)) return local(s);
+	if (m && m[1]!.toUpperCase() === info.prefix) return local(`${info.prefix}-${m[2]}`);
 	return { kind: "unknown", input };
 }
 
