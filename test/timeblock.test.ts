@@ -5,6 +5,7 @@ import {
 	blocks,
 	claimable,
 	claimOp,
+	handOp,
 	isRefusal,
 	location,
 	phase,
@@ -96,6 +97,11 @@ function ops(): Op[] {
 	out.push({ name: "shelve", event: "shelve", facts: (r, b) => keep(r, b), run: (r) => shelveOp(r, "backlog", NOW) });
 	out.push({ name: "unshelve", event: "unshelve", facts: (r, b) => keep(r, b), run: (r) => shelveOp(r, "open", NOW) });
 	out.push({ name: "reopen", event: "reopen", facts: (r, b) => keep(r, b), run: (r) => reopenOp(r, NOW) });
+	const sameKind = (h: Holder | undefined): Holder =>
+		h?.kind === "user" ? { kind: "user", user: "alice" } : h?.kind === "device" ? { kind: "device", device: "box9", label: "Box 9" } : { kind: "session", session: "01ffffff-ffff" };
+	const otherKind = (h: Holder | undefined): Holder => (h?.kind === "user" ? SESSION : USER);
+	out.push({ name: "hand within the kind", event: "hand", facts: (r, b) => keep(r, b), run: (r) => handOp(r, sameKind(r.local.holder), NOW) });
+	out.push({ name: "hand to another kind", event: "hand", facts: (r, b) => keep(r, b), run: (r) => handOp(r, otherKind(r.local.holder), NOW) });
 	return out;
 }
 

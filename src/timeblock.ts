@@ -2,7 +2,7 @@
 import type { WorkRecord } from "./schema.js";
 
 export type LifeState = "todo-blocked" | "todo-ready" | "backlog" | "pool-blocked" | "pool-open" | "ttt-blocked" | "ttt-open" | "claimed" | "ended";
-export type TimeEvent = "arrive" | "move" | "bind" | "claim" | "return" | "park" | "unpark" | "shelve" | "unshelve" | "end" | "reopen";
+export type TimeEvent = "arrive" | "move" | "bind" | "claim" | "return" | "park" | "unpark" | "shelve" | "unshelve" | "end" | "reopen" | "hand";
 export const LIFE_STATES: readonly LifeState[] = ["todo-blocked", "todo-ready", "backlog", "pool-blocked", "pool-open", "ttt-blocked", "ttt-open", "claimed", "ended"];
 /** What a transition depends on. `until` in ms (null: none), `bound`: the record has (or gets) a remote, `binding`: store.json has a binding, `byHand`: a move a person or agent asked for. */
 export interface TimeFacts {
@@ -29,7 +29,7 @@ export const refuse = (code: RefusalCode, reason: string): Refusal => ({ refused
 export const isRefusal = (v: unknown): v is Refusal => typeof v === "object" && v !== null && (v as Refusal).refused === true;
 
 const OPEN_BLOCKED: LifeState[] = ["pool-open", "ttt-open", "pool-blocked", "ttt-blocked"];
-/** Every row. Rows 1–8 are the shared-pool spec's (2b added for projects without a binding); 9–21 are the store's own operations. */
+/** Every row. Rows 1–8 are the shared-pool spec's (2b added for projects without a binding); 9–22 are the store's own operations. */
 export const TIME_BLOCK: readonly Transition[] = [
 	{ row: "1", from: ["todo-blocked"], event: "arrive", to: ["todo-ready"], facts: "the time arrives; told once" },
 	{ row: "2", from: ["todo-blocked"], event: "move", to: ["pool-blocked"], facts: "until less than 24 h away; sb offers the move past 30 min, a move by hand under 30 min is allowed" },
@@ -55,6 +55,7 @@ export const TIME_BLOCK: readonly Transition[] = [
 	{ row: "20", from: ["claimed"], event: "unpark", to: ["claimed"], facts: "the same" },
 	{ row: "21", from: ["backlog"], event: "park", to: ["backlog"], facts: "untilOp on a backlog record; the until applies once it is unshelved" },
 	{ row: "21", from: ["backlog"], event: "unpark", to: ["backlog"], facts: "the same" },
+	{ row: "22", from: ["claimed"], event: "hand", to: ["claimed"], facts: "the holder changes within its kind, written by the holder's side" },
 ];
 
 const DAY = 24 * 3600_000, OFFER = 30 * 60_000;
@@ -94,6 +95,8 @@ function target(s: LifeState, e: TimeEvent, f: TimeFacts): LifeState | Refusal {
 			return "backlog";
 		case "end":
 			return "ended";
+		case "hand":
+			return "claimed";
 	}
 }
 /** The state an event leads to, or a refusal when no row of TIME_BLOCK lists it with these facts. */

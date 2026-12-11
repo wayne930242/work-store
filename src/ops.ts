@@ -94,3 +94,19 @@ export function reopenOp(r: WorkRecord, now: number): WorkRecord | Refusal {
 	log(next, { at: iso(now), what: "reopened" });
 	return land(r, next, "reopen", now);
 }
+
+const sameHolder = (a: Holder, b: Holder) =>
+	a.kind === b.kind && (a.kind === "session" ? a.session === (b as typeof a).session : a.kind === "user" ? a.user === (b as typeof a).user : a.device === (b as typeof a).device);
+/** Row 22: the holder changes within its kind (a session handing to a session, a device to a device, a user to a user). A user hand also moves `for {user}` to the new holder. */
+export function handOp(r: WorkRecord, holder: Holder, now: number): WorkRecord | Refusal {
+	const next = clone(r);
+	next.local.holder = holder;
+	const was = r.local.holder;
+	if (holder.kind === "user" && next.local.for && "user" in next.local.for) next.local.for = { ...next.local.for, user: holder.user };
+	log(next, { at: iso(now), what: "handed", by: tag(holder) });
+	const out = land(r, next, "hand", now);
+	if (isRefusal(out)) return out;
+	if (!was || was.kind !== holder.kind) return refuse("holder", `a ${was?.kind ?? "free"} holder is handed only within its kind, not to a ${holder.kind}`);
+	if (sameHolder(was, holder)) return refuse("holder", "the record already has this holder");
+	return out;
+}

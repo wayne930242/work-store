@@ -65,6 +65,9 @@ function transitionAllowed(writer: Writer, before: WorkRecord, after: WorkRecord
 	if (!ended(from) && to === "done") return writer === "sync" && bound;
 	if ((from === "open" && to === "backlog") || (from === "backlog" && to === "open")) return writer === "ttt";
 	if (ended(from) && to === "open") return bound ? writer === "sync" : writer === "ttt";
+	// Row 22, a hand: the holder changes within its kind, by the holder's side (sb's mirror may hand a session too).
+	if (from === "claimed" && to === "claimed" && b.holder && a.holder && b.holder.kind === a.holder.kind && b.ended === a.ended)
+		return writer === side(b.holder) || (b.holder.kind === "session" && writer === "mirror");
 	return false;
 }
 
@@ -98,6 +101,9 @@ export function allowed(writer: Writer, before: WorkRecord, after: WorkRecord): 
 	if (writer === "watch") add("local.reached");
 	// for: {session, until} by pool; {user} by ttt on open or backlog records
 	const kinds = new Set([b.for, a.for].filter(Boolean).map((f) => ("user" in f! ? "user" : "session")));
+	// A ttt hand of a user-held record moves for {user} to the new holder in the same write.
+	const handToUser = state === "claimed" && b.holder?.kind === "user" && a.holder?.kind === "user" && a.holder.user !== b.holder.user && a.for && "user" in a.for && a.for.user === a.holder.user;
+	if (handToUser && writer === "ttt" && kinds.size === 1 && kinds.has("user")) add("local.for");
 	if (kinds.size === 1) {
 		if (kinds.has("session") && writer === "pool") add("local.for");
 		if (kinds.has("user") && writer === "ttt" && (state === "open" || state === "backlog")) add("local.for");

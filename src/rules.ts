@@ -3,6 +3,6 @@ export type { Bad, Binding, FieldPath, For, Holder, LinkState, Local, LocalState
 export { ALIAS, PREFIX, UID, validate } from "./schema.js";
 export { allowed, changedFields } from "./owners.js";
 export { blocks, claimable, linkStateFrom, type Block, type BlockKind, type RuleCtx } from "./blocks.js";
-export { bindOp, claimOp, releaseOp, reopenOp, shelveOp, untilOp } from "./ops.js";
+export { bindOp, claimOp, handOp, releaseOp, reopenOp, shelveOp, untilOp } from "./ops.js";
 export { isRefusal, LIFE_STATES, location, phase, step, TIME_BLOCK, type LifeState, type Refusal, type RefusalCode, type TimeEvent, type TimeFacts, type Transition } from "./timeblock.js";
 export { parseLink, refuseCrossSource, resolveBare, type BareRef, type Link, type LinkKind } from "./ids.js";
