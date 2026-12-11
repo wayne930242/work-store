@@ -70,12 +70,12 @@ export function untilOp(r: WorkRecord, until: string | null, now: number): WorkR
 }
 
 export function bindOp(r: WorkRecord, remote: Remote, info: StoreInfo, now: number): WorkRecord | Refusal {
+	if (r.remote) return refuse("bound", `already bound to ${r.remote.source} ${r.remote.id}`);
 	const next = clone(r);
 	next.remote = { ...remote, bound: iso(now) };
 	log(next, { at: iso(now), what: `bound ${remote.source} ${remote.id}` });
 	const out = land(r, next, "bind", now, info);
 	if (isRefusal(out)) return out;
-	if (r.remote) return refuse("bound", `already bound to ${r.remote.source} ${r.remote.id}`);
 	return refuseCrossSource(next, info, "bind") ?? out;
 }
 

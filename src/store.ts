@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { BadRecordError, OwnershipError, StoreBusy, StoreRefused } from "./errors.js";
@@ -8,6 +8,7 @@ import { storeKey as storeKeyOf } from "./location.js";
 import { acquire, release, type LockOptions } from "./lock.js";
 import { allowed, changedFields } from "./owners.js";
 import { ended, isBad, LOG_KEEP, PREFIX, UID, validate, WRITERS, type Bad, type Binding, type NewRecord, type StoreInfo, type Tomb, type WorkRecord, type Writer } from "./schema.js";
+import { readRecordFile } from "./recordfile.js";
 import { sweepStore, TombCache } from "./sweep.js";
 
 export interface StoreOptions {
@@ -50,32 +51,11 @@ export const mintUid = () => `p_${[...randomBytes(10)].map((b) => B32[b % 32]).j
 const iso = (ms = Date.now()) => new Date(ms).toISOString();
 const collides = (prefix: string, keys: readonly string[]) => keys.some((k) => k.toUpperCase() === prefix.toUpperCase());
 
-export type Read = { rec: WorkRecord } | { bad: string } | undefined;
-/** One record file: undefined when absent, `bad` when it fails JSON, is newer than v1, fails `validate`, or names another uid. */
-export function readRecordFile(file: string, uid: string): Read {
-	let raw: string;
-	try {
-		raw = readFileSync(file, "utf8");
-	} catch (e) {
-		if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-		return { bad: `unreadable: ${(e as NodeJS.ErrnoException).code ?? String(e)}` };
-	}
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(raw);
-	} catch {
-		return { bad: "not JSON" };
-	}
-	const v = validate(parsed);
-	if (isBad(v)) return { bad: v.bad };
-	if (v.uid !== uid) return { bad: `uid ${v.uid} differs from the file name` };
-	return { rec: v };
-}
-
 export class SyncStore implements Store {
 	readonly dir: string;
 	private readonly lockOpts: LockOptions;
-	private readonly tombCache: TombCache;
+	/** Internal: the cached `tombs.json`, read and written by the sweep under the store lock. */
+	readonly tombCache: TombCache;
 	constructor(dir: string, o: { waitMs: number; host: string; readStarts?: boolean }) {
 		this.dir = dir;
 		this.lockOpts = { waitMs: o.waitMs, host: o.host, ...(o.readStarts !== undefined ? { readStarts: o.readStarts } : {}) };
