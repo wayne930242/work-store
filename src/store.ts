@@ -67,6 +67,8 @@ interface Counter {
 	next: number;
 	[k: string]: unknown;
 }
+/** The least wait of realias's counter lock and second-pass locks, whatever the store's waitMs. */
+const REALIAS_WAIT_MS = 2000;
 const B32 = "abcdefghijklmnopqrstuvwxyz234567";
 export const mintUid = () => `p_${[...randomBytes(10)].map((b) => B32[b % 32]).join("")}`;
 const iso = (ms = Date.now()) => new Date(ms).toISOString();
@@ -206,6 +208,7 @@ export class SyncStore implements Store {
 			// Pass 1, with realias: every live and archived record's lock is taken in a loop (store, record, then counter: the lock order) and held while
 			// the prefix switches. sb's waitMs-0 calls get StoreBusy meanwhile.
 			const records = o.realias ? stale() : [];
+			const settle = { waitMs: Math.max(this.lockOpts.waitMs, REALIAS_WAIT_MS) };
 			ensureDir(join(this.dir, "locks"));
 			const held: [string, string][] = [];
 			let info: StoreInfo;
@@ -226,7 +229,7 @@ export class SyncStore implements Store {
 					const counter = { ...c, prefix, next };
 					putJson(this.counterFile, counter);
 					return this.infoOf(s, counter);
-				});
+				}, settle);
 			} finally {
 				for (const [lock, token] of held.reverse()) release(lock, token);
 			}
@@ -234,6 +237,8 @@ export class SyncStore implements Store {
 			// Pass 2: a create that read the counter before the switch may have linked a record with the old prefix after pass 1 listed the records.
 			// The counter now mints only the new prefix, so one more pass, each record under its own lock, leaves none behind. A create that minted before
 			// the switch still holds its record's lock until it links, so the uids of held record locks are waited for and checked too.
+			// Its locks wait at least REALIAS_WAIT_MS even at waitMs 0: an in-flight create holds them for milliseconds, and a StoreBusy here would leave
+			// records on the old prefix after the switch (running the realias again fixes that).
 			const inFlight = readdirSync(join(this.dir, "locks")).flatMap((n) => (/^p_[a-z2-7]{10}\.lock$/.test(n) ? [n.slice(0, -5)] : []));
 			for (const r of [...stale(), ...inFlight.map((uid) => ({ uid }))])
 				this.withLock(r.uid, () =>
@@ -241,7 +246,8 @@ export class SyncStore implements Store {
 						const c = this.readCounter();
 						realias(r.uid, () => `${prefix}-${c.next++}`);
 						putJson(this.counterFile, c);
-					}),
+					}, settle),
+					settle,
 				);
 			return { ...info, next: this.readCounter().next };
 		});

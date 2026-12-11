@@ -6,10 +6,11 @@ import { storeDir } from "./helpers.js";
 
 const entry = new URL("../src/index.js", import.meta.url).href;
 
-test("a create racing a realias from another process leaves no record on the old prefix (RV-F003)", async () => {
-	const dir = storeDir(), s = openStore(dir, { waitMs: 20_000 });
-	s.init({ root: "/r", prefix: "MP" });
-	for (let i = 0; i < 1500; i++) s.create("ttt", { local: { state: "open", title: `t${i}` } });
+for (const waitMs of [20_000, 0])
+test(`a create racing a realias from another process leaves no record on the old prefix, waitMs ${waitMs} (RV-F003, RV-F010)`, async () => {
+	const dir = storeDir(), s = openStore(dir, { waitMs });
+	openStore(dir).init({ root: "/r", prefix: "MP" });
+	for (let i = 0; i < 1500; i++) openStore(dir).create("ttt", { local: { state: "open", title: `t${i}` } });
 	const code = `import { openStore } from ${JSON.stringify(entry)};
 const s = openStore(${JSON.stringify(dir)}, { waitMs: 20000 });
 const end = Date.now() + 2500;
