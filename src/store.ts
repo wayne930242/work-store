@@ -1,0 +1,333 @@
+import { randomBytes } from "node:crypto";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
+import os from "node:os";
+import { join } from "node:path";
+import { BadRecordError, OwnershipError, StoreBusy, StoreRefused } from "./errors.js";
+import { ensureDir, linkJson, putJson, readJsonIfAny } from "./fsutil.js";
+import { storeKey as storeKeyOf } from "./location.js";
+import { acquire, release, type LockOptions } from "./lock.js";
+import { allowed, changedFields } from "./owners.js";
+import { ended, isBad, LOG_KEEP, PREFIX, UID, validate, WRITERS, type Bad, type Binding, type NewRecord, type StoreInfo, type Tomb, type WorkRecord, type Writer } from "./schema.js";
+import { sweepStore, TombCache } from "./sweep.js";
+
+export interface StoreOptions {
+	/** How long a busy lock is waited for: sync default 0 (no sleep, one try), async default 10 000 ms. */
+	waitMs?: number;
+	host?: string;
+}
+export interface Store {
+	info(): StoreInfo | undefined;
+	init(o: { root: string; prefix?: string; next?: number; remoteKeys?: string[] }): StoreInfo;
+	setPrefix(prefix: string): StoreInfo;
+	setRemoteKeys(keys: string[]): StoreInfo;
+	setBinding(b: Binding | undefined): StoreInfo;
+	list(o?: { archived?: boolean }): { records: WorkRecord[]; bad: Bad[] };
+	tombs(): ReadonlyMap<string, Tomb>;
+	get(ref: string, o?: { archived?: boolean }): WorkRecord | undefined;
+	create(writer: Writer, input: NewRecord): WorkRecord;
+	transact(uid: string, writer: Writer, fn: (r: WorkRecord) => WorkRecord | undefined): WorkRecord | undefined;
+	sweep(now: number): { archived: string[]; removed: string[] };
+}
+type Promised<T> = { [K in keyof T]: T[K] extends (...a: infer A) => infer R ? (...a: A) => Promise<R> : never };
+export type AsyncStore = Promised<Store>;
+
+interface StoreFile {
+	v: 1;
+	root: string;
+	key: string;
+	remoteKeys: string[];
+	binding?: Binding;
+	ext: Record<string, unknown>;
+	[k: string]: unknown;
+}
+interface Counter {
+	prefix: string;
+	next: number;
+	[k: string]: unknown;
+}
+const B32 = "abcdefghijklmnopqrstuvwxyz234567";
+export const mintUid = () => `p_${[...randomBytes(10)].map((b) => B32[b % 32]).join("")}`;
+const iso = (ms = Date.now()) => new Date(ms).toISOString();
+const collides = (prefix: string, keys: readonly string[]) => keys.some((k) => k.toUpperCase() === prefix.toUpperCase());
+
+export type Read = { rec: WorkRecord } | { bad: string } | undefined;
+/** One record file: undefined when absent, `bad` when it fails JSON, is newer than v1, fails `validate`, or names another uid. */
+export function readRecordFile(file: string, uid: string): Read {
+	let raw: string;
+	try {
+		raw = readFileSync(file, "utf8");
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		return { bad: `unreadable: ${(e as NodeJS.ErrnoException).code ?? String(e)}` };
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		return { bad: "not JSON" };
+	}
+	const v = validate(parsed);
+	if (isBad(v)) return { bad: v.bad };
+	if (v.uid !== uid) return { bad: `uid ${v.uid} differs from the file name` };
+	return { rec: v };
+}
+
+export class SyncStore implements Store {
+	readonly dir: string;
+	private readonly lockOpts: LockOptions;
+	private readonly tombCache: TombCache;
+	constructor(dir: string, o: { waitMs: number; host: string; readStarts?: boolean }) {
+		this.dir = dir;
+		this.lockOpts = { waitMs: o.waitMs, host: o.host, ...(o.readStarts !== undefined ? { readStarts: o.readStarts } : {}) };
+		this.tombCache = new TombCache(this.tombsFile);
+	}
+	get recordsDir() {
+		return join(this.dir, "records");
+	}
+	get archiveDir() {
+		return join(this.dir, "archive");
+	}
+	get tombsFile() {
+		return join(this.dir, "tombs.json");
+	}
+	private get storeFile() {
+		return join(this.dir, "store.json");
+	}
+	private get counterFile() {
+		return join(this.dir, "counter.json");
+	}
+	lockPath(name: string) {
+		return join(this.dir, "locks", `${name}.lock`);
+	}
+	/** `fn` under the named lock (a uid, `_store` or `_counter`). */
+	withLock<T>(name: string, fn: () => T, o: Partial<LockOptions> = {}): T {
+		ensureDir(join(this.dir, "locks"));
+		const lock = this.lockPath(name);
+		const token = acquire(lock, { ...this.lockOpts, ...o });
+		try {
+			return fn();
+		} finally {
+			release(lock, token);
+		}
+	}
+	private readStoreFile(): StoreFile | undefined {
+		return readJsonIfAny(this.storeFile) as StoreFile | undefined;
+	}
+	private readCounter(): Counter {
+		const c = readJsonIfAny(this.counterFile) as Counter | undefined;
+		return c && typeof c.prefix === "string" && Number.isSafeInteger(c.next) ? c : { prefix: "L", next: 1 };
+	}
+	private infoOf(s: StoreFile, c: Counter): StoreInfo {
+		return { v: 1, root: s.root, key: s.key, remoteKeys: [...s.remoteKeys], ...(s.binding ? { binding: s.binding } : {}), ext: s.ext ?? {}, prefix: c.prefix, next: c.next };
+	}
+	private needStore(): StoreFile {
+		const s = this.readStoreFile();
+		if (!s) throw new StoreRefused(`${this.storeFile} does not exist: init the store first`);
+		return s;
+	}
+
+	info(): StoreInfo | undefined {
+		const s = this.readStoreFile();
+		return s && this.infoOf(s, this.readCounter());
+	}
+	init(o: { root: string; prefix?: string; next?: number; remoteKeys?: string[] }): StoreInfo {
+		if (o.prefix !== undefined && !PREFIX.test(o.prefix)) throw new StoreRefused(`prefix ${o.prefix} is not [A-Z][A-Z0-9]{0,9}`);
+		if (o.next !== undefined && (!Number.isSafeInteger(o.next) || o.next < 1)) throw new StoreRefused(`next ${o.next} is not a positive integer`);
+		ensureDir(this.dir);
+		return this.withLock("_store", () =>
+			this.withLock("_counter", () => {
+				const had = this.readStoreFile(), hadCounter = readJsonIfAny(this.counterFile) !== undefined;
+				const c = this.readCounter();
+				const prefix = hadCounter ? c.prefix : (o.prefix ?? c.prefix);
+				const next = Math.max(c.next, o.next ?? 1);
+				const remoteKeys = o.remoteKeys ?? had?.remoteKeys ?? [];
+				if (collides(prefix, remoteKeys)) throw new StoreRefused(`prefix ${prefix} equals a remote key`);
+				const s: StoreFile = had ? { ...had, remoteKeys } : { v: 1, root: o.root, key: storeKeyOf(o.root), remoteKeys, ext: {} };
+				const counter: Counter = { ...c, prefix, next };
+				putJson(this.storeFile, s);
+				putJson(this.counterFile, counter);
+				for (const d of [this.recordsDir, this.archiveDir]) ensureDir(d);
+				return this.infoOf(s, counter);
+			}),
+		);
+	}
+	setPrefix(prefix: string): StoreInfo {
+		if (!PREFIX.test(prefix)) throw new StoreRefused(`prefix ${prefix} is not [A-Z][A-Z0-9]{0,9}`);
+		return this.withLock("_store", () =>
+			this.withLock("_counter", () => {
+				const s = this.needStore();
+				if (collides(prefix, s.remoteKeys)) throw new StoreRefused(`prefix ${prefix} equals a remote key`);
+				const c = { ...this.readCounter(), prefix };
+				putJson(this.counterFile, c);
+				return this.infoOf(s, c);
+			}),
+		);
+	}
+	setRemoteKeys(keys: string[]): StoreInfo {
+		if (!keys.every((k) => typeof k === "string" && k)) throw new StoreRefused("remote keys must be non-empty strings");
+		return this.withLock("_store", () => {
+			const s = this.needStore(), c = this.readCounter();
+			if (collides(c.prefix, keys)) throw new StoreRefused(`prefix ${c.prefix} equals a remote key`);
+			const next = { ...s, remoteKeys: [...keys] };
+			putJson(this.storeFile, next);
+			return this.infoOf(next, c);
+		});
+	}
+	setBinding(b: Binding | undefined): StoreInfo {
+		if (b && (!["linear", "github", "gitlab", "trello"].includes(b.source) || !Array.isArray(b.targets) || !b.targets.length || !b.targets.every((t) => typeof t === "string" && t)))
+			throw new StoreRefused("a binding needs a known source and at least one target");
+		return this.withLock("_store", () => {
+			const { binding: _old, ...s } = this.needStore();
+			const next: StoreFile = b ? { ...s, binding: { source: b.source, targets: [...b.targets] } } : s;
+			putJson(this.storeFile, next);
+			return this.infoOf(next, this.readCounter());
+		});
+	}
+
+	private listDir(dir: string, records: WorkRecord[], bad: Bad[]) {
+		let names: string[];
+		try {
+			names = readdirSync(dir);
+		} catch (e) {
+			if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+			throw e;
+		}
+		for (const name of names.sort()) {
+			if (!name.endsWith(".json")) continue;
+			const file = join(dir, name);
+			const r = readRecordFile(file, name.slice(0, -5));
+			if (!r) continue;
+			if ("bad" in r) bad.push({ file, reason: r.bad });
+			else records.push(r.rec);
+		}
+	}
+	list(o: { archived?: boolean } = {}): { records: WorkRecord[]; bad: Bad[] } {
+		const records: WorkRecord[] = [], bad: Bad[] = [];
+		this.listDir(this.recordsDir, records, bad);
+		if (o.archived) this.listDir(this.archiveDir, records, bad);
+		return { records, bad };
+	}
+	tombs(): ReadonlyMap<string, Tomb> {
+		return this.tombCache.get();
+	}
+	get(ref: string, o: { archived?: boolean } = {}): WorkRecord | undefined {
+		const r = ref.startsWith("local:") ? ref.slice(6) : ref.startsWith("item:") ? ref.slice(5) : ref;
+		if (UID.test(r)) {
+			for (const dir of o.archived ? [this.recordsDir, this.archiveDir] : [this.recordsDir]) {
+				const got = readRecordFile(join(dir, `${r}.json`), r);
+				if (got && "rec" in got) return got.rec;
+			}
+			return undefined;
+		}
+		const { records } = this.list(o);
+		return records.find((x) => x.alias === r) ?? records.find((x) => x.aliases.includes(r));
+	}
+	create(writer: Writer, input: NewRecord): WorkRecord {
+		if (!WRITERS.includes(writer)) throw new StoreRefused(`unknown writer ${String(writer)}`);
+		const uid = input.uid ?? mintUid();
+		if (!UID.test(uid)) throw new StoreRefused(`uid ${uid} is not p_ and 10 base32`);
+		const now = iso();
+		const { uid: _u, aliases, created, local, ...rest } = input;
+		const draft: WorkRecord = {
+			...rest,
+			v: 1,
+			uid,
+			alias: "L-1",
+			aliases: aliases ? [...aliases] : [],
+			created: created ?? now,
+			updated: now,
+			local: { ...local, log: trimLog(local.log ?? [{ at: now, what: "created", by: writer }]) },
+		};
+		const check = validate(draft);
+		if (isBad(check)) throw new StoreRefused(`record refused: ${check.bad}`);
+		const file = join(this.recordsDir, `${uid}.json`);
+		if (readRecordFile(file, uid) !== undefined || readRecordFile(join(this.archiveDir, `${uid}.json`), uid) !== undefined) throw new StoreRefused(`uid ${uid} exists`);
+		ensureDir(this.recordsDir);
+		draft.alias = this.withLock("_counter", () => {
+			const c = this.readCounter();
+			putJson(this.counterFile, { ...c, next: c.next + 1 });
+			return `${c.prefix}-${c.next}`;
+		});
+		if (!linkJson(file, draft)) throw new StoreRefused(`uid ${uid} exists`);
+		return draft;
+	}
+	transact(uid: string, writer: Writer, fn: (r: WorkRecord) => WorkRecord | undefined): WorkRecord | undefined {
+		if (!WRITERS.includes(writer)) throw new StoreRefused(`unknown writer ${String(writer)}`);
+		if (!UID.test(uid)) throw new StoreRefused(`uid ${uid} is not p_ and 10 base32`);
+		let reopened = false;
+		const out = this.withLock(uid, () => {
+			const live = join(this.recordsDir, `${uid}.json`), archived = join(this.archiveDir, `${uid}.json`);
+			let file = live, got = readRecordFile(live, uid);
+			if (!got) {
+				file = archived;
+				got = readRecordFile(archived, uid);
+			}
+			if (!got) return undefined;
+			if ("bad" in got) throw new BadRecordError(file, got.bad);
+			const before = got.rec;
+			const after = fn(structuredClone(before));
+			if (after === undefined) return undefined;
+			const fields = changedFields(before, after);
+			const may = allowed(writer, before, after);
+			const refused = fields.filter((f) => !may.has(f));
+			if (refused.length) throw new OwnershipError(writer, refused);
+			after.updated = iso();
+			if (after.local?.log) after.local.log = trimLog(after.local.log);
+			const check = validate(after);
+			if (isBad(check)) throw new StoreRefused(`record refused: ${check.bad}`);
+			// An archived record that stays ended stays archived; one reopened moves back to records/.
+			const stays = file === archived && ended(after.local.state);
+			putJson(stays ? archived : live, after);
+			if (file === archived && !stays) rmSync(archived, { force: true });
+			reopened = ended(before.local.state) && !ended(after.local.state);
+			return after;
+		});
+		if (reopened) this.dropTomb(uid);
+		return out;
+	}
+	/** A reopened record's tomb goes, so its waiters count it open again. Taken after the record's lock (store before record); a live record outranks its tomb meanwhile. */
+	private dropTomb(uid: string) {
+		try {
+			this.withLock("_store", () => this.tombCache.remove(uid));
+		} catch (e) {
+			if (!(e instanceof StoreBusy)) throw e;
+		}
+	}
+	sweep(now: number): { archived: string[]; removed: string[] } {
+		return sweepStore(this, now);
+	}
+}
+const trimLog = <T>(log: T[]) => (log.length > LOG_KEEP ? log.slice(log.length - LOG_KEEP) : log);
+
+export function openStore(dir: string, o: StoreOptions = {}): Store {
+	return new SyncStore(dir, { waitMs: o.waitMs ?? 0, host: o.host ?? os.hostname() });
+}
+/** The same calls, as Promises; a busy lock is waited for with 50 ms timers up to `waitMs` (default 10 000). */
+export function openStoreAsync(dir: string, o: StoreOptions = {}): AsyncStore {
+	const inner = new SyncStore(dir, { waitMs: 0, host: o.host ?? os.hostname(), readStarts: true });
+	const waitMs = o.waitMs ?? 10_000;
+	const run = async <R>(call: () => R): Promise<R> => {
+		const until = Date.now() + waitMs;
+		for (;;) {
+			try {
+				return call();
+			} catch (e) {
+				if (!(e instanceof StoreBusy) || Date.now() >= until) throw e;
+				await new Promise((done) => setTimeout(done, 50));
+			}
+		}
+	};
+	return {
+		info: () => run(() => inner.info()),
+		init: (x) => run(() => inner.init(x)),
+		setPrefix: (p) => run(() => inner.setPrefix(p)),
+		setRemoteKeys: (k) => run(() => inner.setRemoteKeys(k)),
+		setBinding: (b) => run(() => inner.setBinding(b)),
+		list: (x) => run(() => inner.list(x)),
+		tombs: () => run(() => inner.tombs()),
+		get: (r, x) => run(() => inner.get(r, x)),
+		create: (w, i) => run(() => inner.create(w, i)),
+		transact: (u, w, f) => run(() => inner.transact(u, w, f)),
+		sweep: (n) => run(() => inner.sweep(n)),
+	};
+}
