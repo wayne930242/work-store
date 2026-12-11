@@ -25,6 +25,8 @@ export interface Store {
 	setBinding(b: Binding | undefined): StoreInfo;
 	/** Sets or (with undefined) removes one namespace of `store.json.ext` (`ext.ttt`, `ext.sb`); other namespaces are kept. */
 	setExt(ns: string, value: Record<string, unknown> | undefined): StoreInfo;
+	/** Read-modify-write of one ext namespace under the store lock: `fn` gets a copy of the old value and returns the new one, or undefined to remove it. */
+	updateExt(ns: string, fn: (old: Record<string, unknown> | undefined) => Record<string, unknown> | undefined): StoreInfo;
 	list(o?: { archived?: boolean }): { records: WorkRecord[]; bad: Bad[] };
 	tombs(): ReadonlyMap<string, Tomb>;
 	get(ref: string, o?: { archived?: boolean }): WorkRecord | undefined;
@@ -205,6 +207,19 @@ export class SyncStore implements Store {
 		});
 	}
 
+	updateExt(ns: string, fn: (old: Record<string, unknown> | undefined) => Record<string, unknown> | undefined): StoreInfo {
+		if (!/^[a-z][a-z0-9-]{0,31}$/.test(ns)) throw new StoreRefused(`ext namespace ${ns} is not [a-z][a-z0-9-]{0,31}`);
+		return this.withLock("_store", () => {
+			const s = this.needStore();
+			const { [ns]: old, ...rest } = s.ext ?? {};
+			const value = fn(old === undefined ? undefined : (structuredClone(old) as Record<string, unknown>));
+			if (value !== undefined && (typeof value !== "object" || value === null || Array.isArray(value))) throw new StoreRefused("an ext value is an object");
+			const next: StoreFile = { ...s, ext: value === undefined ? rest : { ...rest, [ns]: structuredClone(value) } };
+			putJson(this.storeFile, next);
+			return this.infoOf(next, this.readCounter());
+		});
+	}
+
 	private listDir(dir: string, records: WorkRecord[], bad: Bad[]) {
 		let names: string[];
 		try {
@@ -373,6 +388,7 @@ export function openStoreAsync(dir: string, o: StoreOptions = {}): AsyncStore {
 		setPrefix: (p) => run(() => inner.setPrefix(p)),
 		setRemoteKeys: (k) => run(() => inner.setRemoteKeys(k)),
 		setBinding: (b) => run(() => inner.setBinding(b)),
+		updateExt: (n, f) => run(() => inner.updateExt(n, f)),
 		setExt: (ns, v) => run(() => inner.setExt(ns, v)),
 		list: (x) => run(() => inner.list(x)),
 		tombs: () => run(() => inner.tombs()),
