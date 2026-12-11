@@ -1,0 +1,48 @@
+# @weihung1017/work-store
+
+The local work store that sb's pool and ttt share: one JSON record per piece of work on this computer. A record holds what the work is, its state and holder, what it waits on and until when, its links, and the remote ticket it is bound to. sb and ttt never read each other's files; they meet only here.
+
+Zero runtime dependencies, ESM, Node 18 or newer.
+
+## Where the data lives
+
+```
+<configHome>/projects/<sha256(project root)>/work/
+  store.json  counter.json  records/<uid>.json  archive/<uid>.json  tombs.json  locks/
+```
+
+`configHome` is ttt's own: `TTT_CONFIG_HOME`, else `%APPDATA%\ttt` on Windows, else `$XDG_CONFIG_HOME/ttt`, else `~/.config/ttt`. The project root is the main checkout. Every linked worktree, every submodule checkout and every submodule worktree maps to the superproject, so they all share one store. It is found from files alone, without spawning `git`. Set `TTT_CONFIG_HOME` in your login environment, not just one shell: the sb server and ttt must see the same value, or they find different stores.
+
+Folders are mode 0700 and files 0600. Writes go to a temporary file and are renamed into place. Each record has its own lock folder, and a lock is taken over only from a dead owner, never because it is old.
+
+## API
+
+```ts
+import { openStore, storeDirFor } from "@weihung1017/work-store";
+import { claimOp, blocks, claimable, linkStateFrom, isRefusal } from "@weihung1017/work-store/rules";
+
+const { root, dir } = storeDirFor(process.cwd());
+const store = openStore(dir, { waitMs: 2000 });
+store.init({ root });
+const r = store.create("pool", { local: { state: "open", title: "Port the parser" } });
+store.transact(r.uid, "pool", (rec) => {
+  const next = claimOp(rec, { kind: "session", session: "01a2…" }, { now: Date.now(), link: linkStateFrom(store.list().records, store.tombs()) });
+  return isRefusal(next) ? undefined : next;
+});
+```
+
+- `.` exports everything: `openStore` / `openStoreAsync` (`info`, `init`, `setPrefix`, `setRemoteKeys`, `setBinding`, `list`, `tombs`, `get`, `create`, `transact`, `sweep`), the location helpers (`configHome`, `projectRoot`, `storeKey`, `storeDirFor`), `procStart`, and the errors (`StoreBusy`, `OwnershipError`, `BadRecordError`, `StoreRefused`).
+- `./rules` is the pure part. Nothing it imports touches a `node:` module: the types, `validate`, `allowed` (field ownership), `blocks`/`claimable`/`linkStateFrom`, the ops (`claimOp`, `releaseOp`, `untilOp`, `bindOp`, `shelveOp`, `reopenOp`), the time-block machine (`phase`, `step`, `TIME_BLOCK`), and the ids (`parseLink`, `resolveBare`, `refuseCrossSource`).
+- `transact(uid, writer, fn)` hands `fn` a deep clone and writes nothing when `fn` changed a field that the writer (`pool`, `mirror`, `watch`, `ttt`, `sync`) does not own. Unknown fields at any level pass through unchanged.
+- The sync API never sleeps. A busy lock is retried until `waitMs` (default 0) runs out, then `StoreBusy` is thrown. The async API sleeps 50 ms between tries, for up to `waitMs` (default 10 000).
+
+The design is in pi-straw-boss `docs/specs/2026-12-11-work-store.md`.
+
+## Development
+
+```bash
+npm ci
+npm run check   # typecheck, all tests (node:test), and test:package against the packed tarball
+```
+
+MIT License.
