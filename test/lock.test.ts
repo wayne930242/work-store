@@ -155,6 +155,17 @@ test("a contended acquire reads another owner's start once, not on every retry (
 	assert.equal(procStartInternals.reads - before, 1);
 });
 
+test("a taker whose break was replaced does not drop the lock (RV-F007)", () => {
+	const d = dir(), lock = join(d, "a.lock"), brk = `${lock}.break`;
+	plant(lock, { pid: deadPid, token: "x", host: HOST });
+	lockInternals.hooks.beforeMove = () => {
+		lockInternals.hooks.beforeMove = undefined;
+		writeFileSync(join(brk, "owner"), JSON.stringify({ pid: process.pid, token: "another-taker", host: HOST }));
+	};
+	assert.throws(() => acquire(lock, { waitMs: 0, host: HOST }), StoreBusy);
+	assert.equal(readOwner(lock)?.token, "x");
+});
+
 test("the async acquire takes the lock once it is released", async () => {
 	const d = dir(), lock = join(d, "a.lock");
 	const t = acquire(lock, { waitMs: 0, host: HOST });

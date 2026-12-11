@@ -134,6 +134,8 @@ function attempt(lock: string, o: LockOptions, starts: Starts): Attempt {
 		lockInternals.hooks.beforeMove?.(lock);
 		if (!now) return existsSync(lock) ? { busy: "with an unreadable owner" } : { retry: true };
 		if (now.token !== held.token) return { busy: `by process ${now.pid} on ${now.host}` };
+		// A third taker can move this break aside while another makes a new one: hold off unless the break is still ours.
+		if (readOwner(brk)?.token !== bt) return { busy: "while another taker holds the break" };
 		drop(lock, me.token);
 		return { retry: true };
 	} finally {
