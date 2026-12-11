@@ -132,3 +132,18 @@ test("publish.yml installs no npm while holding the OIDC token, and keeps the >=
 	assert.doesNotMatch(yml, /npm install -g/);
 	assert.match(yml, /11\.5\.1/);
 });
+
+test("setExt sets, replaces and removes one ext namespace and keeps the others", async () => {
+	const dir = storeDir(), s = openStore(dir);
+	s.init({ root: "/r" });
+	const board = { team: "GAM", statuses: [{ name: "Todo", type: "unstarted" }] };
+	assert.deepEqual(s.setExt("ttt", board).ext, { ttt: board });
+	assert.deepEqual(s.setExt("sb", { a: 1 }).ext, { ttt: board, sb: { a: 1 } });
+	assert.deepEqual(s.setExt("ttt", { team: "G2" }).ext, { ttt: { team: "G2" }, sb: { a: 1 } });
+	assert.deepEqual(JSON.parse(readFileSync(join(dir, "store.json"), "utf8")).ext, { ttt: { team: "G2" }, sb: { a: 1 } });
+	assert.deepEqual(s.setExt("ttt", undefined).ext, { sb: { a: 1 } });
+	assert.throws(() => s.setExt("Bad NS", {}), StoreRefused);
+	assert.throws(() => s.setExt("ttt", [] as unknown as Record<string, unknown>), StoreRefused);
+	assert.deepEqual((await openStoreAsync(dir).setExt("ttt", { x: true })).ext, { sb: { a: 1 }, ttt: { x: true } });
+	assert.throws(() => openStore(storeDir()).setExt("ttt", {}), StoreRefused);
+});

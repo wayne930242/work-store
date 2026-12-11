@@ -31,7 +31,7 @@ store.transact(r.uid, "pool", (rec) => {
 });
 ```
 
-- `.` exports everything: `openStore` / `openStoreAsync` (`info`, `init`, `setPrefix`, `setRemoteKeys`, `setBinding`, `list`, `tombs`, `get`, `create`, `transact`, `sweep`), the location helpers (`configHome`, `projectRoot`, `storeKey`, `storeDirFor`), `procStart`, and the errors (`StoreBusy`, `OwnershipError`, `BadRecordError`, `StoreRefused`).
+- `.` exports everything: `openStore` / `openStoreAsync` (`info`, `init`, `setPrefix`, `setRemoteKeys`, `setBinding`, `setExt`, `list`, `tombs`, `get`, `create`, `transact`, `sweep`), the location helpers (`configHome`, `projectRoot`, `storeKey`, `storeDirFor`), `procStart`, and the errors (`StoreBusy`, `OwnershipError`, `BadRecordError`, `StoreRefused`).
 - `./rules` is the pure part. Nothing it imports touches a `node:` module: the types, `validate`, `allowed` (field ownership), `blocks`/`claimable`/`linkStateFrom`, the ops (`claimOp`, `releaseOp`, `untilOp`, `bindOp`, `shelveOp`, `reopenOp`), the time-block machine (`phase`, `step`, `TIME_BLOCK`), and the ids (`parseLink`, `resolveBare`, `refuseCrossSource`).
 - `transact(uid, writer, fn)` hands `fn` a deep clone and writes nothing when `fn` changed a field that the writer (`pool`, `mirror`, `watch`, `ttt`, `sync`) does not own. Unknown fields at any level pass through unchanged.
 - The sync API never sleeps. A busy lock is retried until `waitMs` (default 0) runs out, then `StoreBusy` is thrown. The async API sleeps 50 ms between tries, for up to `waitMs` (default 10 000). It retries only the store's own busy locks: a `StoreBusy` thrown inside a `transact` callback is passed through, and the callback is not run again.

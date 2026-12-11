@@ -22,6 +22,8 @@ export interface Store {
 	setPrefix(prefix: string): StoreInfo;
 	setRemoteKeys(keys: string[]): StoreInfo;
 	setBinding(b: Binding | undefined): StoreInfo;
+	/** Sets or (with undefined) removes one namespace of `store.json.ext` (`ext.ttt`, `ext.sb`); other namespaces are kept. */
+	setExt(ns: string, value: Record<string, unknown> | undefined): StoreInfo;
 	list(o?: { archived?: boolean }): { records: WorkRecord[]; bad: Bad[] };
 	tombs(): ReadonlyMap<string, Tomb>;
 	get(ref: string, o?: { archived?: boolean }): WorkRecord | undefined;
@@ -171,6 +173,18 @@ export class SyncStore implements Store {
 			return this.infoOf(next, this.readCounter());
 		});
 	}
+	setExt(ns: string, value: Record<string, unknown> | undefined): StoreInfo {
+		if (!/^[a-z][a-z0-9-]{0,31}$/.test(ns)) throw new StoreRefused(`ext namespace ${ns} is not [a-z][a-z0-9-]{0,31}`);
+		if (value !== undefined && (typeof value !== "object" || value === null || Array.isArray(value))) throw new StoreRefused("an ext value is an object");
+		const copy = value === undefined ? undefined : (structuredClone(value) as Record<string, unknown>);
+		return this.withLock("_store", () => {
+			const s = this.needStore();
+			const { [ns]: _old, ...rest } = s.ext ?? {};
+			const next: StoreFile = { ...s, ext: copy === undefined ? rest : { ...rest, [ns]: copy } };
+			putJson(this.storeFile, next);
+			return this.infoOf(next, this.readCounter());
+		});
+	}
 
 	private listDir(dir: string, records: WorkRecord[], bad: Bad[]) {
 		let names: string[];
@@ -313,6 +327,7 @@ export function openStoreAsync(dir: string, o: StoreOptions = {}): AsyncStore {
 		setPrefix: (p) => run(() => inner.setPrefix(p)),
 		setRemoteKeys: (k) => run(() => inner.setRemoteKeys(k)),
 		setBinding: (b) => run(() => inner.setBinding(b)),
+		setExt: (ns, v) => run(() => inner.setExt(ns, v)),
 		list: (x) => run(() => inner.list(x)),
 		tombs: () => run(() => inner.tombs()),
 		get: (r, x) => run(() => inner.get(r, x)),
