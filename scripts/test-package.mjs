@@ -1,6 +1,6 @@
 // Packs the tarball (or takes one as the first argument), installs it in a temporary folder and imports both entry points from it.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -16,7 +16,7 @@ try {
 		tgz = join(work, name);
 	}
 	const app = join(work, "app");
-	execFileSync("mkdir", ["-p", app]);
+	mkdirSync(app);
 	writeFileSync(join(app, "package.json"), JSON.stringify({ name: "work-store-package-test", private: true, type: "module" }));
 	execFileSync(npm, ["install", "--no-audit", "--no-fund", "--ignore-scripts", tgz], { cwd: app, stdio: ["ignore", "ignore", "inherit"] });
 	const check = `
