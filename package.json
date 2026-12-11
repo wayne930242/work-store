@@ -1,6 +1,6 @@
 {
   "name": "@weihung1017/work-store",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Local work store shared by sb's pool and ttt: one record per piece of work",
   "license": "MIT",
   "author": "Wei Hung",
