@@ -56,6 +56,8 @@ export class SyncStore implements Store {
 	private readonly lockOpts: LockOptions;
 	/** Internal: the cached `tombs.json`, read and written by the sweep under the store lock. */
 	readonly tombCache: TombCache;
+	/** Busy errors raised by this store's own locks: the async store retries these, never a StoreBusy thrown by a transact callback. */
+	readonly ownBusy = new WeakSet<Error>();
 	constructor(dir: string, o: { waitMs: number; host: string; readStarts?: boolean }) {
 		this.dir = dir;
 		this.lockOpts = { waitMs: o.waitMs, host: o.host, ...(o.readStarts !== undefined ? { readStarts: o.readStarts } : {}) };
@@ -83,7 +85,13 @@ export class SyncStore implements Store {
 	withLock<T>(name: string, fn: () => T, o: Partial<LockOptions> = {}): T {
 		ensureDir(join(this.dir, "locks"));
 		const lock = this.lockPath(name);
-		const token = acquire(lock, { ...this.lockOpts, ...o });
+		let token: string;
+		try {
+			token = acquire(lock, { ...this.lockOpts, ...o });
+		} catch (e) {
+			if (e instanceof StoreBusy) this.ownBusy.add(e);
+			throw e;
+		}
 		try {
 			return fn();
 		} finally {
@@ -294,7 +302,7 @@ export function openStoreAsync(dir: string, o: StoreOptions = {}): AsyncStore {
 			try {
 				return call();
 			} catch (e) {
-				if (!(e instanceof StoreBusy) || Date.now() >= until) throw e;
+				if (!(e instanceof StoreBusy) || !inner.ownBusy.has(e) || Date.now() >= until) throw e;
 				await new Promise((done) => setTimeout(done, 50));
 			}
 		}

@@ -154,18 +154,6 @@ export function acquire(lock: string, o: LockOptions): string {
 		if (Date.now() >= until) throw new StoreBusy(lock, a.busy);
 	}
 }
-/** The same, sleeping 50 ms between tries. */
-export async function acquireAsync(lock: string, o: LockOptions): Promise<string> {
-	const until = Date.now() + o.waitMs;
-	const opts = { ...o, readStarts: o.readStarts ?? true };
-	for (;;) {
-		const a = attempt(lock, opts, new Map());
-		if ("got" in a) return a.got;
-		if ("retry" in a) continue;
-		if (Date.now() >= until) throw new StoreBusy(lock, a.busy);
-		await new Promise((done) => setTimeout(done, 50));
-	}
-}
 /** Removes the lock only while its owner token is still this call's. */
 export function release(lock: string, token: string): void {
 	if (readOwner(lock)?.token === token) drop(lock, token);

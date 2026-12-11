@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StoreBusy } from "../src/index.js";
-import { acquire, acquireAsync, lockInternals, readOwner, release } from "../src/lock.js";
+import { acquire, lockInternals, readOwner, release } from "../src/lock.js";
 import { procStartInternals, procStart } from "../src/procstart.js";
 
 const HOST = "h1";
@@ -164,15 +164,4 @@ test("a taker whose break was replaced does not drop the lock (RV-F007)", () => 
 	};
 	assert.throws(() => acquire(lock, { waitMs: 0, host: HOST }), StoreBusy);
 	assert.equal(readOwner(lock)?.token, "x");
-});
-
-test("the async acquire takes the lock once it is released", async () => {
-	const d = dir(), lock = join(d, "a.lock");
-	const t = acquire(lock, { waitMs: 0, host: HOST });
-	setTimeout(() => release(lock, t), 150);
-	const started = Date.now();
-	const t2 = await acquireAsync(lock, { waitMs: 3000, host: HOST });
-	assert.ok(Date.now() - started >= 100);
-	assert.equal(readOwner(lock)?.token, t2);
-	await assert.rejects(acquireAsync(lock, { waitMs: 120, host: HOST }), StoreBusy);
 });

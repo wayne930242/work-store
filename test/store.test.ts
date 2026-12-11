@@ -111,3 +111,18 @@ test("the async store waits for a busy record lock", async () => {
 	const out = await openStoreAsync(dir, { waitMs: 3000 }).transact(a.uid, "pool", (r) => ({ ...r, local: { ...r.local, title: "async" } }));
 	assert.equal(out?.local.title, "async");
 });
+
+test("the async store does not re-run fn when fn itself throws StoreBusy (RV-F004)", async () => {
+	const dir = storeDir(), s = openStore(dir);
+	s.init({ root: "/r" });
+	const a = s.create("pool", { local: { state: "open", title: "a" } });
+	let calls = 0;
+	await assert.rejects(
+		openStoreAsync(dir, { waitMs: 500 }).transact(a.uid, "pool", () => {
+			calls++;
+			throw new StoreBusy("/elsewhere.lock", "by someone");
+		}),
+		StoreBusy,
+	);
+	assert.equal(calls, 1);
+});
