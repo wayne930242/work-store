@@ -71,6 +71,8 @@ export function untilOp(r: WorkRecord, until: string | null, now: number): WorkR
 
 export function bindOp(r: WorkRecord, remote: Remote, info: StoreInfo, now: number): WorkRecord | Refusal {
 	if (r.remote) return refuse("bound", `already bound to ${r.remote.source} ${r.remote.id}`);
+	// A1 「維持現在的範圍」: offered work never reaches the board, so it is never promoted to a ticket.
+	if (r.local.reach !== undefined) return refuse("reach", "offered work is never bound to a remote ticket");
 	const next = clone(r);
 	next.remote = { ...remote, bound: iso(now) };
 	log(next, { at: iso(now), what: `bound ${remote.source} ${remote.id}` });

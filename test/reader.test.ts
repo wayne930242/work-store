@@ -49,3 +49,13 @@ test("a missing store folder is an empty list; an unreadable folder throws", () 
 		chmodSync(`${dir}/records`, 0o700);
 	}
 });
+
+test("local.reach other than \"offered\" is bad (0.2.1)", () => {
+	const dir = storeDir();
+	plant(dir, record({ local: { reach: "other" } as never }));
+	const ok = record({ local: { reach: "offered" } });
+	plant(dir, ok);
+	const { records, bad } = openStore(dir).list({ reach: true });
+	assert.deepEqual(records.map((r) => r.uid), [ok.uid]);
+	assert.match(bad[0]!.reason, /reach/);
+});

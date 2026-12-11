@@ -19,7 +19,7 @@ export interface Transition {
 	to: readonly LifeState[];
 	facts: string;
 }
-export type RefusalCode = "transition" | "blocks" | "holder" | "bound" | "binding" | "cross-source" | "invalid";
+export type RefusalCode = "transition" | "blocks" | "holder" | "bound" | "binding" | "cross-source" | "invalid" | "reach";
 export interface Refusal {
 	refused: true;
 	code: RefusalCode;

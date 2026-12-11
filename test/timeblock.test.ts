@@ -58,12 +58,13 @@ function records(): WorkRecord[] {
 		for (const remote of [undefined, REMOTE])
 			for (const off of OFFSETS)
 				for (const waits of [undefined, ["car:817d7ebf1"]])
+					for (const reach of [undefined, "offered" as const])
 					out.push(
 						record({
 							state: s.state,
 							...(s.holder ? { holder: s.holder } : {}),
 							...(remote ? { remote } : {}),
-							local: { ...(off !== undefined ? { until: iso(NOW + off) } : {}), ...(waits ? { waits } : {}) },
+							local: { ...(off !== undefined ? { until: iso(NOW + off) } : {}), ...(waits ? { waits } : {}), ...(reach ? { reach } : {}) },
 						}),
 					);
 	return out;
@@ -119,6 +120,13 @@ function properties(r: WorkRecord, where: string) {
 		if (isBlocked(p)) assert.equal(claimable(r, c), false, `1 ${where}`);
 	}
 	if (p === "claimed") for (const h of [SESSION, USER, DEVICE]) assert.ok(isRefusal(claimOp(r, h, ctxFor(h))), `2 ${where}`);
+	// 0.2.1: a reach-offered record is never claimable by a person or device, nor by a session outside ctx.offered
+	if (r.local.reach) {
+		for (const h of [USER, DEVICE, SESSION]) assert.equal(claimable(r, ctxFor(h)), false, `reach ${where}`);
+		const offered = { ...ctxFor(SESSION), offered: ["01a253b4-aaaa"] };
+		const rest = blocks(r, offered).filter((b) => b.kind === "reach");
+		assert.deepEqual(rest, [], `reach lifted for the offered session ${where}`);
+	}
 	if (isBlocked(p)) {
 		const later = (ms(r.local.until) as number) + 1;
 		const rest = blocks(r, ctxFor(undefined)).filter((b) => b.kind !== "time");
@@ -167,12 +175,13 @@ test("the exhaustive walk: every op agrees with step, and the four properties ho
 				// RV-F006: ending an unheld open or backlog record done is pool's, and ttt's when no remote is bound
 				if (op.event === "end" && !r.local.holder && out.local.state === "done") {
 					const writers = (["pool", "ttt"] as const).filter((w) => changedFields(r, out).every((f) => allowed(w, r, out).has(f)));
-					assert.deepEqual(writers, r.remote ? ["pool"] : ["pool", "ttt"], `${where}: who may end it done`);
+					// 0.2.1: on a reach-offered record ttt writes nothing
+					assert.deepEqual(writers, r.remote || r.local.reach ? ["pool"] : ["pool", "ttt"], `${where}: who may end it done`);
 				}
 			}
 		}
 	}
-	assert.ok(applied > 9000, `applied ${applied}`);
+	assert.ok(applied > 18000, `applied ${applied}`);
 	assert.ok(landed > 1000, `landed ${landed}`);
 });
 

@@ -149,3 +149,19 @@ test("unknown fields in local, a top-level unknown and ext.foo keep identical te
 		assert.equal(after.local.notes.length, 1);
 	}
 });
+
+test("local.reach: pool sets it on an open record; ttt and sync write nothing on a reach-offered record (0.2.1)", () => {
+	only("set reach on open", () => record(), set({ reach: "offered" }), ["pool"]);
+	only("set reach on a held record", () => held(SESSION), set({ reach: "offered" }), []);
+	only("remove reach", () => record({ local: { reach: "offered" } }), unset("reach"), []);
+	const offered = (o: Parameters<typeof record>[0] = {}) => () => record({ ...o, local: { reach: "offered", ...o.local } });
+	only("title", offered(), set({ title: "t2" }), ["pool"]);
+	only("for user", offered(), set({ for: { user: "weihung" } }), []);
+	only("shelve", offered(), set({ state: "backlog" }), []);
+	const drop = both(set({ state: "dropped", ended: iso(T0) }), unset("holder"));
+	only("drop open", offered(), drop, ["pool"]);
+	only("drop session-held (B2 refused, A3)", offered({ state: "claimed", holder: SESSION }), drop, ["pool"]);
+	only("note", offered(), (r) => void (r.local.notes = [{ at: iso(T0), text: "n" }]), ["pool", "mirror", "watch"]);
+	only("claim as user", offered(), set({ state: "claimed", holder: USER }), []);
+	only("claim as session", offered(), set({ state: "claimed", holder: SESSION }), ["pool"]);
+});

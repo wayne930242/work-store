@@ -28,9 +28,11 @@ export interface Store {
 	setExt(ns: string, value: Record<string, unknown> | undefined): StoreInfo;
 	/** Read-modify-write of one ext namespace under the store lock: `fn` gets a copy of the old value and returns the new one, or undefined to remove it. */
 	updateExt(ns: string, fn: (old: Record<string, unknown> | undefined) => Record<string, unknown> | undefined): StoreInfo;
-	list(o?: { archived?: boolean }): { records: WorkRecord[]; bad: Bad[] };
+	/** A record with `local.reach` is left out unless `reach: true` (0.2.1). */
+	list(o?: { archived?: boolean; reach?: boolean }): { records: WorkRecord[]; bad: Bad[] };
 	tombs(): ReadonlyMap<string, Tomb>;
-	get(ref: string, o?: { archived?: boolean }): WorkRecord | undefined;
+	/** Like `list`, a record with `local.reach` is not found unless `reach: true`. */
+	get(ref: string, o?: { archived?: boolean; reach?: boolean }): WorkRecord | undefined;
 	/** `before(uid)` runs under the new record's lock right before the record is linked (sb writes its sidecar there); if it throws, no record is written. */
 	create(writer: Writer, input: NewRecord, o?: CreateOptions): WorkRecord;
 	/** Runs `fn` holding the store lock (migrations, init); the store's own calls inside it nest. Writes nothing itself. `fn` must be synchronous (a promise or thenable
@@ -189,7 +191,7 @@ export class SyncStore implements Store {
 			const s = this.needStore();
 			if (collides(prefix, s.remoteKeys)) throw new StoreRefused(`prefix ${prefix} equals a remote key`);
 			const num = (a: string) => Number(a.slice(a.lastIndexOf("-") + 1));
-			const stale = () => this.list({ archived: true }).records.filter((r) => !r.alias.startsWith(`${prefix}-`)).sort((a, b) => num(a.alias) - num(b.alias));
+			const stale = () => this.list({ archived: true, reach: true }).records.filter((r) => !r.alias.startsWith(`${prefix}-`)).sort((a, b) => num(a.alias) - num(b.alias));
 			/** Gives one record a new alias, read again under its lock; the old alias joins `aliases`. Callers hold the record's and the counter's locks. */
 			const realias = (uid: string, mint: () => string) => {
 				const live = join(this.recordsDir, `${uid}.json`), archived = join(this.archiveDir, `${uid}.json`);
@@ -321,10 +323,13 @@ export class SyncStore implements Store {
 			else records.push(r.rec);
 		}
 	}
-	list(o: { archived?: boolean } = {}): { records: WorkRecord[]; bad: Bad[] } {
-		const records: WorkRecord[] = [], bad: Bad[] = [];
+	list(o: { archived?: boolean; reach?: boolean } = {}): { records: WorkRecord[]; bad: Bad[] } {
+		let records: WorkRecord[] = [];
+		const bad: Bad[] = [];
 		this.listDir(this.recordsDir, records, bad);
 		if (o.archived) this.listDir(this.archiveDir, records, bad);
+		// A1 「維持現在的範圍」: offered work stays off the board unless the caller (sb's pool) asks for it.
+		if (!o.reach) records = records.filter((r) => r.local.reach === undefined);
 		this.tombCache.get();
 		if (this.tombCache.problem) bad.push({ file: this.tombsFile, reason: this.tombCache.problem });
 		return { records, bad };
@@ -332,12 +337,12 @@ export class SyncStore implements Store {
 	tombs(): ReadonlyMap<string, Tomb> {
 		return this.tombCache.get();
 	}
-	get(ref: string, o: { archived?: boolean } = {}): WorkRecord | undefined {
+	get(ref: string, o: { archived?: boolean; reach?: boolean } = {}): WorkRecord | undefined {
 		const r = ref.startsWith("local:") ? ref.slice(6) : ref.startsWith("item:") ? ref.slice(5) : ref;
 		if (UID.test(r)) {
 			for (const dir of o.archived ? [this.recordsDir, this.archiveDir] : [this.recordsDir]) {
 				const got = readRecordFile(join(dir, `${r}.json`), r);
-				if (got && "rec" in got) return got.rec;
+				if (got && "rec" in got) return got.rec.local.reach === undefined || o.reach ? got.rec : undefined;
 			}
 			return undefined;
 		}
@@ -346,6 +351,7 @@ export class SyncStore implements Store {
 	}
 	create(writer: Writer, input: NewRecord, o: CreateOptions = {}): WorkRecord {
 		if (!WRITERS.includes(writer)) throw new StoreRefused(`unknown writer ${String(writer)}`);
+		if (input.local?.reach !== undefined && writer !== "pool") throw new StoreRefused("only pool creates a record with local.reach");
 		const uid = input.uid ?? mintUid();
 		if (!UID.test(uid)) throw new StoreRefused(`uid ${uid} is not p_ and 10 base32`);
 		const now = iso();

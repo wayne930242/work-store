@@ -66,6 +66,8 @@ export interface Local {
 	notes?: Note[];
 	log?: LogEntry[];
 	ended?: string;
+	/** 0.2.1: work offered to named sessions only, not to the board (spec §4). Set by `pool`, never removed. */
+	reach?: "offered";
 	[k: string]: unknown;
 }
 export interface WorkRecord {
@@ -167,6 +169,7 @@ function localProblem(l: unknown): string | undefined {
 		if (!isObj(f) || !(("session" in f && isStr(f.session) && isTime(f.until) && !("user" in f)) || ("user" in f && isStr(f.user) && !("session" in f)))) return "local.for is neither {session, until} nor {user}";
 	}
 	if (l.every !== undefined && (typeof l.every !== "number" || l.every < MIN_EVERY || l.every > MAX_EVERY)) return "local.every is outside 5 minutes to 7 days";
+	if (l.reach !== undefined && l.reach !== "offered") return "local.reach is not \"offered\"";
 	if (l.notes !== undefined && (!Array.isArray(l.notes) || !l.notes.every((n) => isObj(n) && isStr(n.at) && isStr(n.text)))) return "local.notes is not a list of {at, text}";
 	if (l.log !== undefined && (!Array.isArray(l.log) || !l.log.every((n) => isObj(n) && isStr(n.at) && isStr(n.what)))) return "local.log is not a list of {at, what}";
 	return undefined;

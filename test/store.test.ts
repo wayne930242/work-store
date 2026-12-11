@@ -147,3 +147,17 @@ test("setExt sets, replaces and removes one ext namespace and keeps the others",
 	assert.deepEqual((await openStoreAsync(dir).setExt("ttt", { x: true })).ext, { sb: { a: 1 }, ttt: { x: true } });
 	assert.throws(() => openStore(storeDir()).setExt("ttt", {}), StoreRefused);
 });
+
+test("list() leaves out a reach-offered record unless reach: true; get does the same (0.2.1)", () => {
+	const dir = storeDir(), s = openStore(dir);
+	s.init({ root: "/r" });
+	const plain = s.create("pool", { local: { state: "open", title: "board" } });
+	const offered = s.create("pool", { local: { state: "open", title: "dispatch", reach: "offered" } });
+	assert.deepEqual(s.list().records.map((r) => r.uid), [plain.uid]);
+	assert.deepEqual(s.list({ reach: true }).records.map((r) => r.uid).sort(), [plain.uid, offered.uid].sort());
+	assert.equal(s.get(offered.alias), undefined);
+	assert.equal(s.get(offered.uid), undefined);
+	assert.equal(s.get(offered.alias, { reach: true })?.uid, offered.uid);
+	assert.equal(s.get(offered.uid, { reach: true })?.uid, offered.uid);
+	assert.throws(() => s.create("ttt", { local: { state: "open", title: "x", reach: "offered" } }), StoreRefused);
+});

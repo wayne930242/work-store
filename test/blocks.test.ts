@@ -90,3 +90,18 @@ test("ticket: links honour the binding's source and targets when given (RV-F006)
 	assert.equal(any("ticket:MP-9"), "landed");
 	assert.equal(any("ticket:OPS-1"), "landed");
 });
+
+test("a reach-offered record blocks everyone but the offered sessions, and approvedBy never lifts it (0.2.1)", () => {
+	const r = record({ local: { reach: "offered" } });
+	const offered = ["01a253b4-aaaa"];
+	assert.deepEqual(kinds(r, ctx({ who: { session: "other" }, offered })), ["reach"]);
+	assert.deepEqual(kinds(r, ctx({ who: { session: "other" } })), ["reach"]);
+	assert.deepEqual(kinds(r, ctx({ who: { user: "weihung" }, offered })), ["reach"]);
+	assert.deepEqual(kinds(r, ctx({ who: { device: "box2" }, offered })), ["reach"]);
+	assert.deepEqual(kinds(r, ctx({ who: { device: "box2" }, offered, approvedBy: "01a253b4-aaaa" })), ["reach"]);
+	assert.deepEqual(kinds(r, ctx({ offered })), ["reach"]);
+	assert.equal(claimable(r, ctx({ who: { session: "01a253b4-aaaa" }, offered })), true);
+	const out = claimOp(r, DEVICE, ctx({ who: { device: "box2" }, offered }), { approvedBy: "01a253b4-aaaa" });
+	assert.ok("refused" in out && out.code === "blocks");
+	assert.ok(!("refused" in claimOp(r, SESSION, ctx({ who: { session: "01a253b4-aaaa" }, offered: ["01a253b4-aaaa"] }))));
+});

@@ -65,7 +65,7 @@ const old = (r: WorkRecord, now: number) => isEnded(r.local.state) && r.local.en
 export function sweepStore(store: SyncStore, now: number): { archived: string[]; removed: string[] } {
 	// With tombs.json unreadable, a swept record's waiters would lose its state: sweep nothing until a person repairs the file (list() reports it).
 	if (store.tombCache.get() && store.tombCache.problem) return { archived: [], removed: [] };
-	const picks = store.list().records.filter((r) => old(r, now));
+	const picks = store.list({ reach: true }).records.filter((r) => old(r, now));
 	const archived: string[] = [], removed: string[] = [];
 	store.withLock("_store", () => {
 		const cache = store.tombCache;
@@ -109,7 +109,7 @@ export function sweepStore(store: SyncStore, now: number): { archived: string[];
 				putBack(r.uid);
 			}
 		}
-		const liveRecords = store.list().records;
+		const liveRecords = store.list({ reach: true }).records;
 		const reopened = new Set(liveRecords.filter((r) => !isEnded(r.local.state)).map((r) => r.uid));
 		const waited = new Set(liveRecords.flatMap((r) => r.local.waits ?? []));
 		for (const [uid, t] of [...tombs]) {

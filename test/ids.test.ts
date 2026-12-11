@@ -67,3 +67,9 @@ test("local aliases resolve case-insensitively (RV-F009)", () => {
 	assert.deepEqual(resolveBare("gam-1", info({ remoteKeys: ["MP"] }), index), { kind: "local", alias: "GAM-1", uid: "p_cccccccccc" });
 	assert.deepEqual(resolveBare("local:gam-1", info(), index), { kind: "local", alias: "GAM-1", uid: "p_cccccccccc" });
 });
+
+test("bindOp refuses a reach-offered record (0.2.1)", () => {
+	const linear = info({ binding: { source: "linear", targets: ["MP"] } });
+	const out = bindOp(record({ local: { reach: "offered" } }), REMOTE, linear, T0);
+	assert.ok(isRefusal(out) && out.code === "reach");
+});

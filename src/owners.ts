@@ -79,6 +79,11 @@ const POOL_ONLY = ["local.every", "local.due", "local.cars", "local.trains", "lo
 /** Every field path this writer may change between these two records (spec §4, the ownership table). */
 export function allowed(writer: Writer, before: WorkRecord, after: WorkRecord): ReadonlySet<FieldPath> {
 	const out = new Set<FieldPath>();
+	// 0.2.1, `local.reach`: the boss, 12/11 (tower dispatch A1) 「維持現在的範圍」 and (A3) 「ttt 不能取消」. On a record that carries it, or gets it,
+	// ttt and sync write nothing (B2's drop included). Only pool sets it, on an open record; nobody removes or changes it.
+	const bReach = before.local.reach, aReach = after.local.reach;
+	if ((bReach !== undefined || aReach !== undefined) && (writer === "ttt" || writer === "sync")) return out;
+	if (bReach === undefined && aReach !== undefined && writer === "pool" && before.local.state === "open") out.add("local.reach");
 	const b = before.local, a = after.local;
 	const state = b.state, hk = b.holder?.kind;
 	const add = (...ps: FieldPath[]) => ps.forEach((p) => out.add(p));

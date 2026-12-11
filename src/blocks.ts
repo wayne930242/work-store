@@ -9,8 +9,10 @@ export interface RuleCtx {
 	link: (token: string) => LinkState | undefined;
 	/** The poster's approval of a pull (§12): lifts only the `for.session` part of `directed`. */
 	approvedBy?: string;
+	/** 0.2.1: the sessions a record with `local.reach` is offered to; the pool writer fills it from its own facts. */
+	offered?: readonly string[];
 }
-export type BlockKind = "after" | "link" | "time" | "directed" | "due";
+export type BlockKind = "after" | "link" | "time" | "directed" | "due" | "reach";
 export interface Block {
 	kind: BlockKind;
 	text: string;
@@ -21,7 +23,7 @@ const ms = (t: string | undefined) => (t === undefined ? undefined : Date.parse(
 export function linkState(r: WorkRecord, ctx: RuleCtx, token: string): LinkState {
 	return ctx.link(token) ?? r.local.reached?.[token]?.state ?? "open";
 }
-/** Every reason the record cannot be claimed now, in order: after, link, time, directed, due. */
+/** Every reason the record cannot be claimed now, in order: after, link, time, directed, due, reach. */
 export function blocks(r: WorkRecord, ctx: RuleCtx): Block[] {
 	const out: Block[] = [];
 	const l = r.local;
@@ -42,6 +44,12 @@ export function blocks(r: WorkRecord, ctx: RuleCtx): Block[] {
 	}
 	const due = ms(l.due);
 	if (l.every !== undefined && due !== undefined && due > ctx.now) out.push({ kind: "due", text: `next due ${l.due}` });
+	// The boss, 12/11 (tower dispatch A1): 「維持現在的範圍」. Offered work keeps today's reach, so only the offered sessions may claim it;
+	// a person or device is always blocked, and approvedBy never lifts it.
+	if (l.reach !== undefined) {
+		const s = ctx.who?.session;
+		if (!s || ctx.who?.user !== undefined || ctx.who?.device !== undefined || !(ctx.offered ?? []).includes(s)) out.push({ kind: "reach", text: "offered to named sessions only" });
+	}
 	return out;
 }
 /** Open and unblocked. Held, backlog and ended records never are. */
