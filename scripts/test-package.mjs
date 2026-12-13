@@ -24,7 +24,7 @@ import * as store from "@weihung1017/work-store";
 import * as rules from "@weihung1017/work-store/rules";
 const need = (m, names, where) => { for (const n of names) if (typeof m[n] === "undefined") throw new Error(where + " lacks " + n); };
 need(store, ["openStore", "openStoreAsync", "configHome", "projectRoot", "storeKey", "storeDirFor", "procStart", "StoreBusy", "OwnershipError"], ".");
-need(rules, ["validate", "allowed", "blocks", "claimable", "linkStateFrom", "claimOp", "releaseOp", "untilOp", "bindOp", "shelveOp", "reopenOp", "phase", "TIME_BLOCK", "step", "parseLink", "resolveBare", "refuseCrossSource"], "./rules");
+need(rules, ["validate", "SOURCES", "targetProblem", "allowed", "blocks", "claimable", "linkStateFrom", "claimOp", "releaseOp", "untilOp", "bindOp", "shelveOp", "reopenOp", "phase", "TIME_BLOCK", "step", "parseLink", "resolveBare", "refuseCrossSource"], "./rules");
 if (rules.TIME_BLOCK.length < 21) throw new Error("TIME_BLOCK is short");
 console.log("test:package ok: . and ./rules import from the packed tarball");
 `;

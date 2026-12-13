@@ -9,7 +9,7 @@ import { ensureDir, linkJson, putJson, readJsonIfAny } from "./fsutil.js";
 import { storeKey as storeKeyOf } from "./location.js";
 import { acquire, release, type LockOptions } from "./lock.js";
 import { allowed, changedFields } from "./owners.js";
-import { ended, isBad, LOG_KEEP, PREFIX, UID, validate, WRITERS, type Bad, type Binding, type Holder, type LinkState, type NewRecord, type StoreInfo, type Tomb, type WorkRecord, type Writer } from "./schema.js";
+import { ended, isBad, LOG_KEEP, PREFIX, SOURCES, targetProblem, UID, validate, WRITERS, type Bad, type Binding, type Holder, type LinkState, type NewRecord, type StoreInfo, type Tomb, type WorkRecord, type Writer } from "./schema.js";
 import { readRecordFile } from "./recordfile.js";
 import { sweepStore, TombCache } from "./sweep.js";
 
@@ -268,8 +268,10 @@ export class SyncStore implements Store {
 		});
 	}
 	setBinding(b: Binding | undefined): StoreInfo {
-		if (b && (!["linear", "github", "gitlab", "trello"].includes(b.source) || !Array.isArray(b.targets) || !b.targets.length || !b.targets.every((t) => typeof t === "string" && t)))
+		if (b && (!SOURCES.includes(b.source) || !Array.isArray(b.targets) || !b.targets.length || !b.targets.every((t) => typeof t === "string" && t)))
 			throw new StoreRefused("a binding needs a known source and at least one target");
+		const tp = b && b.targets.map((t) => targetProblem(b.source, t)).find(Boolean);
+		if (tp) throw new StoreRefused(`a binding target: ${tp}`);
 		return this.withLock("_store", () => {
 			const { binding: _old, ...s } = this.needStore();
 			const next: StoreFile = b ? { ...s, binding: { source: b.source, targets: [...b.targets] } } : s;
