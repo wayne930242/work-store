@@ -37,7 +37,8 @@ export interface Store {
 	/** Like `list`, a record with `local.reach` is not found unless `reach: true`. */
 	get(ref: string, o?: { archived?: boolean; reach?: boolean }): WorkRecord | undefined;
 	/** `before(uid)` runs under the new record's lock right before publication (sb writes its sidecar there); if it throws, no record is written.
-	 * On filesystems without hard links, all writers must respect the uid lock: publication uses a checked rename. */
+	 * If linking is unsupported or forbidden (EOPNOTSUPP, ENOTSUP, EPERM, ENOSYS), publication uses a checked rename.
+	 * This relies on every writer respecting the uid lock. */
 	create(writer: Writer, input: NewRecord, o?: CreateOptions): WorkRecord;
 	/** Runs `fn` holding the store lock (migrations, init); the store's own calls inside it nest. Writes nothing itself. `fn` must be synchronous (a promise or thenable
 	 * result is refused): a migration uses the sync store with an explicit waitMs. The store lock guards store.json and migration only: it does not block other

@@ -54,9 +54,10 @@ test("EOPNOTSUPP: no partial record and no second creator at publication, even i
 	if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 });
 
-test("ENOTSUP: invalid input still fails before the hook, valid input round-trips", (t) => {
+for (const code of ["ENOTSUP", "EPERM", "ENOSYS"])
+test(`${code}: invalid input still fails before the hook, valid input round-trips`, (t) => {
 	const { s, input } = setup(t);
-	patch({ linkSync: () => { throw error("ENOTSUP"); } });
+	patch({ linkSync: () => { throw error(code); } });
 	assert.throws(() => s.create("ttt", { ...input, local: { ...input.local, state: "claimed" } }, { before: () => assert.fail() }), StoreRefused);
 	assert.equal(s.info()?.next, 1);
 	const r = s.create("ttt", input);
@@ -107,7 +108,7 @@ test("an archive entry created by before also reserves the uid", (t) => {
 for (const op of ["write", "link", "lstat", "rename"])
 test(`a failed ${op} propagates and leaves no record, temp or lock`, (t) => {
 	const { dir, s, input, file, records } = setup(t);
-	const failure = error(op === "write" ? "EOPNOTSUPP" : op === "link" ? "EPERM" : "EIO");
+	const failure = error(op === "write" ? "EOPNOTSUPP" : op === "link" ? "EACCES" : "EIO");
 	if (op === "write") patch({ writeFileSync: (path, data, options) => {
 		if (!String(path).startsWith(`${file}.`)) return real.writeFileSync(path, data, options);
 		real.writeFileSync(path, "{partial", options);

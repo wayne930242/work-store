@@ -28,6 +28,8 @@ export function hasEntry(file: string): boolean {
 		throw e;
 	}
 }
+// Linux reports missing hard links as EPERM on exFAT and FUSE, and ENOSYS on some SMB mounts.
+const NO_HARD_LINK = new Set(["EOPNOTSUPP", "ENOTSUP", "EPERM", "ENOSYS"]);
 /** Caller holds the uid lock. Publish a whole record, or return false if the name is taken. */
 export function createJsonLocked(file: string, value: unknown): boolean {
 	ensureDir(dirname(file));
@@ -39,7 +41,7 @@ export function createJsonLocked(file: string, value: unknown): boolean {
 		} catch (e) {
 			const code = (e as NodeJS.ErrnoException).code;
 			if (code === "EEXIST") return false;
-			if (code !== "EOPNOTSUPP" && code !== "ENOTSUP") throw e;
+			if (!NO_HARD_LINK.has(code ?? "")) throw e;
 			// Unlike link, rename can replace a file. All writers must honor the uid lock
 			// between this last check (after the before hook) and the same-directory rename.
 			if (hasEntry(file)) return false;
