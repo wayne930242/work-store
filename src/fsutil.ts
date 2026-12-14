@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export const ensureDir = (dir: string) => mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -18,17 +18,34 @@ export function putJson(file: string, value: unknown): void {
 		throw e;
 	}
 }
-/** Writes a temporary file, then links it as `file`; false when `file` exists. */
-export function linkJson(file: string, value: unknown): boolean {
+/** A dangling symlink also occupies the name. Only ENOENT means it is free. */
+export function hasEntry(file: string): boolean {
+	try {
+		lstatSync(file);
+		return true;
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw e;
+	}
+}
+/** Caller holds the uid lock. Publish a whole record, or return false if the name is taken. */
+export function createJsonLocked(file: string, value: unknown): boolean {
 	ensureDir(dirname(file));
 	const t = temp(file);
 	try {
 		writeFileSync(t, text(value), { mode: 0o600 });
-		linkSync(t, file);
+		try {
+			linkSync(t, file);
+		} catch (e) {
+			const code = (e as NodeJS.ErrnoException).code;
+			if (code === "EEXIST") return false;
+			if (code !== "EOPNOTSUPP" && code !== "ENOTSUP") throw e;
+			// Unlike link, rename can replace a file. All writers must honor the uid lock
+			// between this last check (after the before hook) and the same-directory rename.
+			if (hasEntry(file)) return false;
+			renameSync(t, file);
+		}
 		return true;
-	} catch (e) {
-		if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
-		throw e;
 	} finally {
 		rmSync(t, { force: true });
 	}

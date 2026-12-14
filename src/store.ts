@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { BadRecordError, OwnershipError, StepRefused, StoreBusy, StoreRefused } from "./errors.js";
 import { isRefusal, type Refusal } from "./timeblock.js";
 import { linkStateFrom } from "./blocks.js";
-import { ensureDir, linkJson, putJson, readJsonIfAny } from "./fsutil.js";
+import { createJsonLocked, ensureDir, hasEntry, putJson, readJsonIfAny } from "./fsutil.js";
 import { storeKey as storeKeyOf } from "./location.js";
 import { acquire, release, type LockOptions } from "./lock.js";
 import { allowed, changedFields } from "./owners.js";
@@ -36,7 +36,8 @@ export interface Store {
 	linkStates(): (token: string) => LinkState | undefined;
 	/** Like `list`, a record with `local.reach` is not found unless `reach: true`. */
 	get(ref: string, o?: { archived?: boolean; reach?: boolean }): WorkRecord | undefined;
-	/** `before(uid)` runs under the new record's lock right before the record is linked (sb writes its sidecar there); if it throws, no record is written. */
+	/** `before(uid)` runs under the new record's lock right before publication (sb writes its sidecar there); if it throws, no record is written.
+	 * On filesystems without hard links, all writers must respect the uid lock: publication uses a checked rename. */
 	create(writer: Writer, input: NewRecord, o?: CreateOptions): WorkRecord;
 	/** Runs `fn` holding the store lock (migrations, init); the store's own calls inside it nest. Writes nothing itself. `fn` must be synchronous (a promise or thenable
 	 * result is refused): a migration uses the sync store with an explicit waitMs. The store lock guards store.json and migration only: it does not block other
@@ -374,19 +375,22 @@ export class SyncStore implements Store {
 		};
 		const check = validate(draft);
 		if (isBad(check)) throw new StoreRefused(`record refused: ${check.bad}`);
-		const file = join(this.recordsDir, `${uid}.json`);
-		if (readRecordFile(file, uid) !== undefined || readRecordFile(join(this.archiveDir, `${uid}.json`), uid) !== undefined) throw new StoreRefused(`uid ${uid} exists`);
+		const file = join(this.recordsDir, `${uid}.json`), archived = join(this.archiveDir, `${uid}.json`);
+		const checkVacant = () => {
+			if (hasEntry(file) || hasEntry(archived)) throw new StoreRefused(`uid ${uid} exists`);
+		};
+		checkVacant();
 		ensureDir(this.recordsDir);
-		// Record, then counter (the lock order); `before` runs under the record's lock, right before the link.
+		// Record, then counter (the lock order). A sweep may have archived the uid while we waited.
 		return this.withLock(uid, () => {
-			if (readRecordFile(file, uid) !== undefined) throw new StoreRefused(`uid ${uid} exists`);
+			checkVacant();
 			draft.alias = this.withLock("_counter", () => {
 				const c = this.readCounter();
 				putJson(this.counterFile, { ...c, next: c.next + 1 });
 				return `${c.prefix}-${c.next}`;
 			});
 			o.before?.(uid);
-			if (!linkJson(file, draft)) throw new StoreRefused(`uid ${uid} exists`);
+			if (hasEntry(archived) || !createJsonLocked(file, draft)) throw new StoreRefused(`uid ${uid} exists`);
 			return draft;
 		});
 	}
