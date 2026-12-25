@@ -15,9 +15,11 @@ Zero runtime dependencies, ESM, Node 18 or newer.
 
 Folders are mode 0700 and files 0600. Writes go to a temporary file and are renamed into place. Each record has its own lock folder, and a lock is taken over only from a dead owner, never because it is old.
 
-An owner is dead when its pid is gone, or when the pid now belongs to another process. The second case needs a wait (`waitMs` above 0) and compares the start recorded in the lock with the start of the process there now. On Linux that is the boot id and start tick from `/proc`, which a wall-clock correction does not move. On macOS it is the start time `ps` prints. Windows has no reading. A start that cannot be read, or that is of another kind, never makes an owner dead.
+An owner is dead when its pid is gone, or when the pid now belongs to another process. The second case is not checked by the sync store at `waitMs: 0`. It compares the start recorded in the lock with the start of the process there now. On Linux that is the boot id and start tick from `/proc`, which a wall-clock correction does not move. On macOS it is the start time `ps` prints. Windows has no reading. A start that cannot be read, or that is of another kind, never makes an owner dead.
 
-On Linux, a lock left by a crashed 0.2.2 or older process holds a `ps` time, which is not trusted. If another process has reused that pid, the lock stays held until that process ends. The `StoreBusy` message names the lock's folder: once you know that no process of the older version is still using the store, remove the folder by hand.
+On Linux, a lock left by a crashed 0.2.2 or older process holds a `ps` time, which is not trusted. If another process has reused that pid, the lock stays held until that process ends. The `StoreBusy` message names the lock's folder: once you know that no process of the older version is still using the store, remove the folder by hand, and `<lock>.break` beside it if there is one.
+
+The other way round, a 0.2.2 or older process on Linux never takes over a newer version's lock while its pid runs, even if another process has reused the pid. A call from the newer version that waits clears it.
 
 ## API
 

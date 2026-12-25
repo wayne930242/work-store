@@ -53,11 +53,11 @@ function readTick(pid: number): LockStart | undefined {
 	}
 }
 /** The one start reading every lock owner writes and every taker compares (spec §5): the boot id and start tick on Linux, which no clock correction moves, and `procStart` elsewhere.
- * An unreadable /proc gives undefined, never the `ps` text. This process's own start is read once and kept. */
+ * An unreadable /proc gives undefined, never the `ps` text. This process's own start is kept once it has been read. */
 export function lockStart(pid: number): LockStart | undefined {
 	if (process.platform !== "linux") return procStart(pid);
 	if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
 	if (pid !== process.pid) return readTick(pid);
-	if (!ownLock) ownLock = { value: readTick(pid) };
+	if (!ownLock?.value) ownLock = { value: readTick(pid) };
 	return ownLock.value;
 }

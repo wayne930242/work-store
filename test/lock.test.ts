@@ -294,6 +294,24 @@ test("an unreadable /proc never makes a live holder dead, and writes no start", 
 	}
 });
 
+test("one failed reading of this process's own start is not kept: the next lock records it", linux, () => {
+	const real = procStartInternals.readProc, d = dir(), first = join(d, "a.lock"), next = join(d, "b.lock");
+	procStartInternals.resetOwn();
+	procStartInternals.readProc = () => {
+		throw Object.assign(new Error("EMFILE"), { code: "EMFILE" });
+	};
+	try {
+		acquire(first, { waitMs: 0, host: HOST });
+		procStartInternals.readProc = real;
+		acquire(next, { waitMs: 0, host: HOST });
+		assert.equal(readOwner(first)?.start, undefined);
+		assert.deepEqual(readOwner(next)?.start, { kind: TICK, value: `${bootId()}:${tickOf(process.pid)}` });
+	} finally {
+		procStartInternals.readProc = real;
+		procStartInternals.resetOwn();
+	}
+});
+
 test("a 0.2.x record's differing text never takes a live pid's lock or break; a gone pid still loses it", linux, () => {
 	const d = dir(), a = join(d, "a.lock"), b = join(d, "b.lock"), c = join(d, "c.lock");
 	const live = { pid: process.ppid, host: HOST, start: OLD_TEXT }, gone = { pid: deadPid, host: HOST, start: OLD_TEXT };
