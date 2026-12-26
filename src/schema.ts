@@ -1,6 +1,7 @@
 // Record schema v1 (spec §4): the types and the validator. Pure: no `node:` import.
 
-export type Source = "linear" | "github" | "gitlab" | "trello";
+/** `itsaplan` (0.3.0) is It's a Plan: its target is `<site>/<project>` (see `targetProblem`). */
+export type Source = "linear" | "github" | "gitlab" | "trello" | "itsaplan";
 export type LocalState = "backlog" | "open" | "claimed" | "done" | "dropped";
 export type Priority = "urgent" | "high" | "normal" | "low";
 export type LinkState = "open" | "landed" | "dropped" | "returned";
@@ -127,7 +128,7 @@ export const UID = /^p_[a-z2-7]{10}$/;
 export const PREFIX = /^[A-Z][A-Z0-9]{0,9}$/;
 export const ALIAS = /^[A-Z][A-Z0-9]{0,9}-[1-9][0-9]*$/;
 export const STATES: readonly LocalState[] = ["backlog", "open", "claimed", "done", "dropped"];
-export const SOURCES: readonly Source[] = ["linear", "github", "gitlab", "trello"];
+export const SOURCES: readonly Source[] = ["linear", "github", "gitlab", "trello", "itsaplan"];
 const PRIORITIES: readonly Priority[] = ["urgent", "high", "normal", "low"];
 const LINK_STATES: readonly LinkState[] = ["open", "landed", "dropped", "returned"];
 export const MIN_EVERY = 5 * 60_000, MAX_EVERY = 7 * 24 * 3600_000, LOG_KEEP = 20;
@@ -174,10 +175,23 @@ function localProblem(l: unknown): string | undefined {
 	if (l.log !== undefined && (!Array.isArray(l.log) || !l.log.every((n) => isObj(n) && isStr(n.at) && isStr(n.what)))) return "local.log is not a list of {at, what}";
 	return undefined;
 }
+/** `<site>/<project>`: non-empty segments split by `/`, no whitespace, so no scheme (`https://` leaves an empty segment). */
+const SITE_PROJECT = /^[^\s/]+(?:\/[^\s/]+)+$/;
+/**
+ * Why `target` cannot be a target of `source`, or undefined. An `itsaplan` target names the site and the project, so a ticket
+ * maps to one site, project and number: `<site>/<project>`, the API root without its scheme and the project ref
+ * (`plan.example.com/api/acme.MKT`, ticket `MKT-42`). Other sources' targets are any non-empty string.
+ */
+export function targetProblem(source: Source, target: string): string | undefined {
+	if (source === "itsaplan" && !SITE_PROJECT.test(target)) return `an itsaplan target is <site>/<project>, not ${JSON.stringify(target)}`;
+	return undefined;
+}
 function remoteProblem(r: unknown): string | undefined {
 	if (!isObj(r)) return "remote is not an object";
-	if (!SOURCES.includes(r.source as Source)) return "remote.source is not linear, github, gitlab or trello";
+	if (!SOURCES.includes(r.source as Source)) return `remote.source is not ${SOURCES.join(", ")}`;
 	if (!isStr(r.target) || !r.target || !isStr(r.id) || !r.id) return "remote.target or id is missing";
+	const tp = targetProblem(r.source as Source, r.target);
+	if (tp) return `remote.target: ${tp}`;
 	for (const k of ["url", "created", "bound"] as const) if (r[k] !== undefined && !isStr(r[k])) return `remote.${k} is not a string`;
 	if (r.cache !== undefined && !isObj(r.cache)) return "remote.cache is not an object";
 	return undefined;
