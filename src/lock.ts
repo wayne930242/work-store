@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { StoreBusy } from "./errors.js";
-import { procStart, type ProcStart } from "./procstart.js";
+import { lockStart, type LockStart } from "./procstart.js";
 
 /** A lock's owner file: written into a fresh folder that is renamed into place, so a lock appears whole or not at all (spec §5). */
 export interface Owner {
@@ -69,20 +69,21 @@ const alive = (pid: number) => {
 		return code(e) === "EPERM";
 	}
 };
-/** Dead: on this host, and the pid is gone, or both start readings exist with the same kind and differ. Never by age. */
-type Starts = Map<string, ProcStart | undefined>;
+type Starts = Map<string, LockStart | undefined>;
+/** Dead: on this host, and the pid is gone, or both start readings exist with the same kind and differ. Never by age.
+ * On Linux a 0.2.x owner's `ps-lstart-utc` is thus never compared: a clock step changes that text for a live holder, so only its gone pid counts. */
 function dead(o: Owner, host: string, readStarts: boolean, starts: Starts): boolean {
 	if (o.host !== host) return false;
 	if (!alive(o.pid)) return true;
 	if (!readStarts || !o.start) return false;
-	// Read once per owner (pid and token) within one acquire: a contended spin spawns no further `ps`.
+	// Read once per owner (pid and token) within one acquire: a contended spin reads it no further.
 	const key = `${o.pid}:${o.token}`;
-	if (!starts.has(key)) starts.set(key, procStart(o.pid));
+	if (!starts.has(key)) starts.set(key, lockStart(o.pid));
 	const now = starts.get(key);
 	return !!now && now.kind === o.start.kind && now.value !== o.start.value;
 }
 function ownerFor(host: string): Owner {
-	const start: ProcStart | undefined = procStart(process.pid);
+	const start = lockStart(process.pid);
 	return { pid: process.pid, token: randomUUID(), host, ...(start ? { start } : {}) };
 }
 
